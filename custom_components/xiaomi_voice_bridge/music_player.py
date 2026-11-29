@@ -394,6 +394,15 @@ async def async_setup(hass):
         trigger_entity = (call.data.get("trigger_entity") or "").strip()
         command = (call.data.get("command") or "").strip()
 
+        # The poller fires the event AND calls this service for every utterance.
+        # Playlist/control commands are handled by the event listener; skip them
+        # here so we never say "正在搜索" or push a bogus single song for them.
+        if command:
+            from . import playlist_player
+            if playlist_player.is_playlist_or_control(command):
+                _LOGGER.debug("xiaomi_voice_bridge.play: skip playlist/control command %r", command)
+                return
+
         # Keyword source: explicit keyword wins; otherwise match command against configured rules
         keyword = (call.data.get("keyword") or "").strip()
         artist_hint = (call.data.get("artist") or "").strip()
@@ -491,11 +500,13 @@ async def async_setup(hass):
         _LOGGER.info("xiaomi_voice_bridge: picked song id=%s title=%r artist=%r (query=%r)", song_id, title, artist, query)
 
         # 3+4) Push the song (audioID lookup + LAN stream + TTS + ubus), shared
-        #      with playlist playback. A single song request also clears any
-        #      active playlist queue so its watcher won't advance afterwards.
+        #      with playlist playback. Track it as a single-song queue so the
+        #      watcher STOPS at the end instead of letting the speaker loop it.
         from . import playlist_player
         await playlist_player.stop_queue(hass, speaker)
-        await push_song(hass, session, cfg, cloud, device_id, speaker,
-                        {"id": song_id, "title": title, "artist": artist})
+        song = {"id": song_id, "title": title, "artist": artist}
+        ok = await push_song(hass, session, cfg, cloud, device_id, speaker, song)
+        if ok:
+            playlist_player.start_single_queue(hass, speaker, song)
 
     hass.services.async_register(DOMAIN, "play", play)

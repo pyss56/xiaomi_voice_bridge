@@ -28,19 +28,40 @@ from .music_player import (
 )
 
 # Voice phrases
-PLAYLIST_PREFIXES = ("播放歌单", "放歌单", "来一首歌单", "唱歌单", "播放列表")
+PLAYLIST_PREFIXES = (
+    "播放我的歌单", "放我的歌单", "播放歌单", "放歌单", "来一首歌单",
+    "唱歌单", "播放列表", "我的歌单",
+)
 FAVORITE_PHRASES = ("收藏", "加入我喜爱", "加到我喜爱", "我喜欢", "点个赞", "收藏这首歌")
-NEXT_PHRASES = ("下一首", "切歌", "下一曲")
-PREV_PHRASES = ("上一首", "上一曲")
+NEXT_PHRASES = ("下一首", "下首歌", "切歌", "下一曲", "下一首歌")
+PREV_PHRASES = ("上一首", "上首歌", "上一曲", "上一首歌")
 SHUFFLE_PHRASES = ("随机播放", "随机", " shuffle")
 PAUSE_PHRASES = ("暂停", "先停", "暂停播放")
 
+
+def is_playlist_or_control(command):
+    """True if a voice command belongs to playlist/control, not single-song play.
+
+    Used by the play service to avoid double handling: the poller fires the
+    event (which routes here) AND calls the play service for every utterance.
+    """
+    c = (command or "").strip()
+    if not c:
+        return False
+    if any(p in c for p in PLAYLIST_PREFIXES):
+        return True
+    if any(p in c for p in FAVORITE_PHRASES + NEXT_PHRASES + PREV_PHRASES + PAUSE_PHRASES):
+        return True
+    if "随机" in c and "播放" in c:
+        return True
+    return False
+
 # Queue state lives in hass.data[DOMAIN]["_queues"]: speaker -> dict
 QUEUE_KEY = "_queues"
-STATUS_POLL_SEC = 3
+STATUS_POLL_SEC = 2
 # A song is considered finished when ubus position reaches duration - TAIL_SEC,
-# or when status goes idle shortly after playback started.
-TAIL_SEC = 2.0
+# or when position wraps back to ~0 (the speaker looping the single stream).
+TAIL_SEC = 3.0
 
 
 def _subsonic_params(cfg, extra):
@@ -105,6 +126,15 @@ async def find_playlist(session, cfg, spoken_name):
     exact.sort(key=lambda p: bool(p.get("public")))
     partial.sort(key=lambda p: bool(p.get("public")))
     chosen = (exact or partial)[0] if (exact or partial) else None
+    if not chosen and name:
+        # Fuzzy fallback for ASR homophones (e.g. 三十 -> 三石). Only accept a
+        # unique same-length candidate to avoid matching an unrelated playlist.
+        fuzzy = [p for p in plays
+                 if len(p.get("name") or "") == len(name)
+                 and sum(a == b for a, b in zip((p.get("name") or ""), name)) >= len(name) - 1]
+        if len(fuzzy) == 1:
+            chosen = fuzzy[0]
+            _LOGGER.info("xiaomi_voice_bridge playlist fuzzy %r -> %r", name, chosen.get("name"))
     if not chosen:
         _LOGGER.info("xiaomi_voice_bridge playlist %r not found among %d playlists", name, len(plays))
         return None
@@ -213,7 +243,13 @@ async def _advance(hass, speaker, direction):
         if queue.get("repeat"):
             new_pos = 0
         else:
-            _LOGGER.info("xiaomi_voice_bridge playlist %s: end of queue", speaker)
+            _LOGGER.info("xiaomi_voice_bridge playlist %s: end of queue -> stop", speaker)
+            cloud, device_id, _diag = _miot_credentials(hass, speaker)
+            if cloud and device_id:
+                try:
+                    await _ubus_play_operation(async_get_clientsession(hass), cloud, device_id, "stop")
+                except Exception as err:
+                    _LOGGER.debug("xiaomi_voice_bridge end stop failed: %s", err)
             await stop_queue(hass, speaker)
             return False
     queue["pos"] = new_pos
@@ -256,13 +292,27 @@ async def _watch_queue(hass, speaker, generation):
             dur = st.get("duration") or expected
             pos = st.get("position", 0)
             status = st.get("status", -1)
-            _LOGGER.debug("xiaomi_voice_bridge playlist watch %s gen=%s status=%s pos=%.1f dur=%.1f",
-                          speaker, generation, status, pos, dur)
-            # song finished: position near end, or status idle with no duration
-            finished = (dur > 0 and pos >= dur - TAIL_SEC) or (status in (0, 3) and dur == 0 and expected > 0)
+            last_pos = queue.get("_last_pos", 0.0)
+            queue["_last_pos"] = pos
+            _LOGGER.debug("xiaomi_voice_bridge playlist watch %s gen=%s status=%s pos=%.1f dur=%.1f last=%.1f",
+                          speaker, generation, status, pos, dur, last_pos)
+            # Song finished when: position near end, OR position wrapped back
+            # to ~0 (speaker looped the stream), OR status idle with duration.
+            wrapped = last_pos > 10 and pos < last_pos - 10
+            finished = (dur > 0 and pos >= dur - TAIL_SEC) or wrapped or (
+                status in (0, 3) and dur == 0 and expected > 0 and pos == 0)
             if finished:
-                _LOGGER.info("xiaomi_voice_bridge playlist %s song finished (pos=%.1f dur=%.1f)", speaker, pos, dur)
-                await _advance(hass, speaker, +1)
+                _LOGGER.info("xiaomi_voice_bridge playlist %s song finished (pos=%.1f dur=%.1f wrapped=%s)",
+                             speaker, pos, dur, wrapped)
+                if queue.get("single"):
+                    # Single song: stop instead of replaying.
+                    try:
+                        await _ubus_play_operation(session, cloud, device_id, "stop")
+                    except Exception as err:
+                        _LOGGER.debug("xiaomi_voice_bridge single stop failed: %s", err)
+                    await stop_queue(hass, speaker)
+                else:
+                    await _advance(hass, speaker, +1)
                 return
     except asyncio.CancelledError:
         return
@@ -284,6 +334,22 @@ def _start_watcher(hass, speaker):
         )
     except AttributeError:
         queue["task"] = hass.async_create_task(_watch_queue(hass, speaker, generation))
+
+
+def start_single_queue(hass, speaker, song):
+    """Track a single song so the watcher stops it when finished (no replay)."""
+    await_stop = _queues(hass).get(speaker)
+    if await_stop and await_stop.get("task") and not await_stop["task"].done():
+        await_stop["task"].cancel()
+    queue = {
+        "songs": [song], "order": [0], "pos": 0,
+        "single": True, "shuffle": False, "repeat": False,
+        "playlist_name": "", "paused": False, "generation": 1,
+        "started_at": time.time(), "_last_pos": 0.0,
+    }
+    _queues(hass)[speaker] = queue
+    _start_watcher(hass, speaker)
+    _LOGGER.info("xiaomi_voice_bridge: single queue started for %s song=%r", speaker, song.get("title"))
 
 
 async def stop_queue(hass, speaker):
