@@ -20,6 +20,8 @@
           "favorite_keywords": "Favorite phrases (comma-separated)",
           "pause_keywords": "Pause phrases (comma-separated)",
           "stop_keywords": "Stop phrases (comma-separated)",
+          "announce_mode": "Announcement (off = fastest / short / full)",
+          "play_mode": "Play mode (sequential / repeat_one / shuffle)",
           "tts_char_sec": "TTS seconds per character",
           "tts_tail_sec": "TTS tail wait seconds",
           "stream_bitrate": "Stream bitrate"
@@ -50,6 +52,8 @@
           "favorite_keywords": "Favorite phrases (comma-separated)",
           "pause_keywords": "Pause phrases (comma-separated)",
           "stop_keywords": "Stop phrases (comma-separated)",
+          "announce_mode": "Announcement (off = fastest / short / full)",
+          "play_mode": "Play mode (sequential / repeat_one / shuffle)",
           "tts_char_sec": "TTS seconds per character",
           "tts_tail_sec": "TTS tail wait seconds",
           "stream_bitrate": "Stream bitrate"

@@ -93,6 +93,10 @@ def _schema(hass, current):
         vol.Optional("favorite_keywords", default=current.get("favorite_keywords", DEFAULT_CONFIG["favorite_keywords"])): str,
         vol.Optional("pause_keywords", default=current.get("pause_keywords", DEFAULT_CONFIG["pause_keywords"])): str,
         vol.Optional("stop_keywords", default=current.get("stop_keywords", DEFAULT_CONFIG["stop_keywords"])): str,
+        vol.Optional("announce_mode", default=current.get("announce_mode", DEFAULT_CONFIG["announce_mode"])): vol.In(
+            {"off": "不播报（最快）", "short": "简短播报", "full": "完整播报"}),
+        vol.Optional("play_mode", default=current.get("play_mode", DEFAULT_CONFIG["play_mode"])): vol.In(
+            {"sequential": "顺序播放", "repeat_one": "单曲循环", "shuffle": "随机播放"}),
         vol.Optional("stream_bitrate", default=int(current.get("stream_bitrate", DEFAULT_CONFIG["stream_bitrate"]))):
             selector.SelectSelector(
                 selector.SelectSelectorConfig(

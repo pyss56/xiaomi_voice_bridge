@@ -325,11 +325,23 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
     _LOGGER.info("xiaomi_voice_bridge: stream URL %s", local_url)
 
     if announce:
-        text = announcement or (f"即将播放{artist}的{title}" if artist else f"即将播放{title}")
-        await _tts(session, cloud, device_id, text)
-        wait_s = _tts_wait_seconds(text, cfg)
-        _LOGGER.info("xiaomi_voice_bridge: wait %.2fs for TTS %r", wait_s, text)
-        await asyncio.sleep(wait_s)
+        # announce_mode: full = speak the whole line then wait; short = brief
+        # "稍后" hint with tiny wait; off = no TTS at all (lowest latency).
+        mode = str(cfg.get("announce_mode") or "short").lower()
+        if mode not in ("off", "short", "full"):
+            mode = "short"
+        if mode != "off":
+            if mode == "short":
+                text = "稍后"
+                await _tts(session, cloud, device_id, text)
+                wait_s = 0.6
+            else:
+                text = announcement or (f"即将播放{artist}的{title}" if artist else f"即将播放{title}")
+                await _tts(session, cloud, device_id, text)
+                wait_s = _tts_wait_seconds(text, cfg)
+            _LOGGER.info("xiaomi_voice_bridge: announce_mode=%s wait %.2fs for %r", mode, wait_s, text)
+            if wait_s > 0:
+                await asyncio.sleep(wait_s)
 
     music = {
         "payload": {

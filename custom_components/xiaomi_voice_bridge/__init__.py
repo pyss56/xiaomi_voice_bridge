@@ -37,6 +37,8 @@ DEFAULT_CONFIG = {
     "favorite_keywords": "收藏,加入我喜爱,我喜欢",
     "pause_keywords": "暂停,先停",
     "stop_keywords": "停止播放,暂停播放,停止音乐,别播了,停一下,停播",
+    "announce_mode": "short",
+    "play_mode": "sequential",  # sequential | repeat_one | shuffle
     "tts_char_sec": 0.20,
     "tts_tail_sec": 0.4,
     "stream_bitrate": 128,

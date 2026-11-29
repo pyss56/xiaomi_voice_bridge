@@ -368,6 +368,14 @@ async def _watch_queue(hass, speaker, generation):
                     except Exception as err:
                         _LOGGER.debug("xiaomi_voice_bridge single stop failed: %s", err)
                     await stop_queue(hass, speaker)
+                elif queue.get("repeat"):
+                    # repeat_one: replay the same song.
+                    queue["generation"] = queue.get("generation", 0) + 1
+                    queue["started_at"] = time.time()
+                    queue["_last_pos"] = 0.0
+                    ok = await push_song(hass, session, _get_config(hass), cloud, device_id, speaker, song, announce=False)
+                    if ok:
+                        _start_watcher(hass, speaker)
                 else:
                     await _advance(hass, speaker, +1)
                 return
@@ -423,25 +431,36 @@ async def stop_queue(hass, speaker):
 
 
 async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=False):
-    """Build a queue and play its first song."""
+    """Build a queue and play its first song.
+
+    play_mode (UI option): sequential | repeat_one | shuffle. An explicit
+    "随机" in the voice command overrides the configured mode.
+    """
     if not songs:
         _LOGGER.warning("xiaomi_voice_bridge playlist %r has no songs", name)
         return False
     await stop_queue(hass, speaker)
-    order = list(range(len(songs)))
+    mode = str(cfg.get("play_mode") or "sequential").lower()
+    if mode not in ("sequential", "repeat_one", "shuffle"):
+        mode = "sequential"
     if shuffle:
+        mode = "shuffle"  # voice "随机" overrides
+    order = list(range(len(songs)))
+    if mode == "shuffle":
         random.shuffle(order)
     queue = {
         "songs": songs,
         "order": order,
         "pos": 0,
-        "shuffle": shuffle,
-        "repeat": False,
+        "shuffle": mode == "shuffle",
+        "repeat": mode == "repeat_one",
+        "mode": mode,
         "playlist_id": playlist_id,
         "playlist_name": name,
         "paused": False,
         "generation": 1,
         "started_at": time.time(),
+        "_last_pos": 0.0,
     }
     _queues(hass)[speaker] = queue
     cloud, device_id, _diag = _miot_credentials(hass, speaker)
