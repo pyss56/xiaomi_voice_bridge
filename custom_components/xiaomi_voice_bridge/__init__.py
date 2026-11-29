@@ -41,6 +41,7 @@ DEFAULT_CONFIG = {
     "play_mode": "sequential",  # sequential | repeat_one | shuffle
     "poll_interval_sec": 1.0,
     "playlist_aliases": "",  # e.g. 走快跑=抖快榜,三十=三石
+    "favorite_playlist_id": "",  # empty = star (我喜爱); else Subsonic playlist id
     "tts_char_sec": 0.20,
     "tts_tail_sec": 0.4,
     "stream_bitrate": 128,

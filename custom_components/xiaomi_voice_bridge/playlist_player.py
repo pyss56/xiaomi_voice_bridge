@@ -534,8 +534,15 @@ async def handle_command(hass, command, speaker):
             _LOGGER.info("xiaomi_voice_bridge favorite: no current song for %s", speaker)
             return False
         session = async_get_clientsession(hass)
-        ok = await star_song(session, cfg, song["id"])
-        _LOGGER.info("xiaomi_voice_bridge favorite %r song=%s ok=%s", speaker, song["id"], ok)
+        target = str(cfg.get("favorite_playlist_id") or "").strip()
+        if target:
+            ok = await add_to_playlist(session, cfg, target, song["id"])
+            _LOGGER.info("xiaomi_voice_bridge favorite song=%s -> playlist %s ok=%s", song["id"], target, ok)
+        else:
+            ok = await star_song(session, cfg, song["id"])
+            _LOGGER.info("xiaomi_voice_bridge favorite song=%s -> 我喜爱(star) ok=%s", song["id"], ok)
+        if ok:
+            hass.data.setdefault(DOMAIN, {}).pop(PLAYLIST_CACHE_KEY, None)
         return ok
 
     # Next / previous

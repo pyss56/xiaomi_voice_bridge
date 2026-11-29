@@ -1,6 +1,12 @@
 """Config flow for Xiaomi Voice Bridge: configure Subsonic server, speakers and voice keywords."""
+import hashlib
+import json
 import logging
+import urllib.parse
 import voluptuous as vol
+
+import aiohttp
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,8 +75,39 @@ def _speaker_options(hass):
     return options
 
 
-def _schema(hass, current):
+async def _playlist_options(hass, current):
+    """Build dropdown options from Subsonic 'my playlists' (public=false)."""
+    options = [{"value": "", "label": "不指定（默认 我喜爱/star）"}]
+    base = (current.get("base_url") or "").strip()
+    if not (base and current.get("user") and current.get("password") is not None and current.get("salt")):
+        return options
+    try:
+        t = hashlib.md5((current["password"] + current["salt"]).encode()).hexdigest()
+        params = {"u": current["user"], "t": t, "s": current["salt"], "v": "1.16.1", "c": "ha", "f": "json"}
+        url = base.rstrip("/") + "/getPlaylists?" + urllib.parse.urlencode(params)
+        session = async_get_clientsession(hass)
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            rsp = (await resp.json()).get("subsonic-response") or {}
+        plays = (rsp.get("playlists") or {}).get("playlist") or []
+        if isinstance(plays, dict):
+            plays = [plays]
+        for p in plays:
+            if p.get("public"):
+                continue  # only "my playlists"; shared/leaderboards excluded
+            pid = p.get("id")
+            name = p.get("name") or pid
+            if pid:
+                options.append({"value": str(pid), "label": f"{name} ({p.get('songCount', 0)} 首)"})
+    except Exception as err:
+        _LOGGER.warning("xiaomi_voice_bridge config_flow: getPlaylists failed: %s", err)
+    return options
+
+
+def _schema(hass, current, playlist_options=None):
     speakers = current.get("speakers") or [current.get("speaker")] or [DEFAULT_CONFIG["speaker"]]
+    if playlist_options is None:
+        playlist_options = [{"value": "", "label": "不指定（默认 我喜爱/star）"}]
+    fav_target = str(current.get("favorite_playlist_id") or "")
     return vol.Schema({
         vol.Required("base_url", default=current["base_url"]): str,
         vol.Required("user", default=current["user"]): str,
@@ -91,6 +128,9 @@ def _schema(hass, current):
         vol.Optional("prev_keywords", default=current.get("prev_keywords", DEFAULT_CONFIG["prev_keywords"])): str,
         vol.Optional("shuffle_keywords", default=current.get("shuffle_keywords", DEFAULT_CONFIG["shuffle_keywords"])): str,
         vol.Optional("favorite_keywords", default=current.get("favorite_keywords", DEFAULT_CONFIG["favorite_keywords"])): str,
+        vol.Optional("favorite_playlist_id", default=fav_target): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=playlist_options, mode="dropdown")
+        ),
         vol.Optional("pause_keywords", default=current.get("pause_keywords", DEFAULT_CONFIG["pause_keywords"])): str,
         vol.Optional("stop_keywords", default=current.get("stop_keywords", DEFAULT_CONFIG["stop_keywords"])): str,
         vol.Optional("announce_mode", default=current.get("announce_mode", DEFAULT_CONFIG["announce_mode"])): vol.In(
@@ -125,7 +165,8 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="single_instance_allowed")
         if user_input is None:
             current = dict(DEFAULT_CONFIG)
-            return self.async_show_form(step_id="user", data_schema=_schema(self.hass, current))
+            pl_opts = await _playlist_options(self.hass, current)
+            return self.async_show_form(step_id="user", data_schema=_schema(self.hass, current, pl_opts))
         return self.async_create_entry(title="Xiaomi Voice Bridge 语音点歌", data=user_input)
 
     @staticmethod
@@ -138,5 +179,6 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if user_input is None:
             current = {**DEFAULT_CONFIG, **self.config_entry.data, **self.config_entry.options}
-            return self.async_show_form(step_id="init", data_schema=_schema(self.hass, current))
+            pl_opts = await _playlist_options(self.hass, current)
+            return self.async_show_form(step_id="init", data_schema=_schema(self.hass, current, pl_opts))
         return self.async_create_entry(title="", data=user_input)
