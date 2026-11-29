@@ -121,17 +121,45 @@ def _as_list(value):
     return value if isinstance(value, list) else [value]
 
 
-async def find_playlist(session, cfg, spoken_name):
+PLAYLIST_CACHE_KEY = "_playlist_cache"
+PLAYLIST_CACHE_TTL = 300  # seconds
+
+
+async def _get_playlists_cached(hass, session, cfg):
+    """Fetch getPlaylists, cached in hass.data for TTL seconds (avoids repeat RTT)."""
+    import time as _time
+    cache = hass.data.setdefault(DOMAIN, {})
+    hit = cache.get(PLAYLIST_CACHE_KEY)
+    if hit and _time.time() - hit[0] < PLAYLIST_CACHE_TTL:
+        return hit[1]
+    rsp = await _subsonic(session, cfg, "getPlaylists")
+    if rsp:
+        plays = _as_list((rsp.get("playlists") or {}).get("playlist"))
+        cache[PLAYLIST_CACHE_KEY] = (_time.time(), plays)
+        return plays
+    return None
+
+
+def _alias_map(cfg):
+    """Parse 'playlist_aliases': '别名=歌单名,别名2=歌单名2' -> {别名: 歌单名}."""
+    out = {}
+    raw = (cfg or {}).get("playlist_aliases") or ""
+    for item in str(raw).split(","):
+        if "=" in item:
+            alias, target = item.split("=", 1)
+            alias, target = alias.strip(), target.strip()
+            if alias and target:
+                out[alias] = target
+    return out
+
+
+async def find_playlist(hass, session, cfg, spoken_name):
     """Find a playlist by spoken name across my playlists and all playlists.
 
-    Returns (playlist_id, canonical_name, is_public) or None. Server has no
-    name search, so we fetch all and match locally: exact first, then
-    contains; my playlists (public=false) win over shared ones.
+    Returns (playlist_id, canonical_name, is_public) or None. Aliases from the
+    UI (e.g. 走快跑=抖快榜) are checked first, then exact/contains, then fuzzy.
     """
-    rsp = await _subsonic(session, cfg, "getPlaylists")
-    if not rsp:
-        return None
-    plays = _as_list((rsp.get("playlists") or {}).get("playlist"))
+    plays = await _get_playlists_cached(hass, session, cfg)
     if not plays:
         return None
     name = (spoken_name or "").strip()
@@ -139,6 +167,11 @@ async def find_playlist(session, cfg, spoken_name):
     # the middle dot still matches. Keep original names for scoring/display.
     def norm(s):
         return re.sub(r"[\s·・.．\-—_、,，:：]", "", s or "").lower()
+    # Alias first: a UI-configured alias maps directly to a target playlist name.
+    aliases = _alias_map(cfg)
+    if name in aliases:
+        name = aliases[name]
+        _LOGGER.info("xiaomi_voice_bridge playlist alias -> %r", name)
     nname = norm(name)
     exact, partial = [], []
     for p in plays:
@@ -553,7 +586,7 @@ async def handle_command(hass, command, speaker):
         _LOGGER.info("xiaomi_voice_bridge: playlist command without name")
         return False
     session = async_get_clientsession(hass)
-    found = await find_playlist(session, cfg, name)
+    found = await find_playlist(hass, session, cfg, name)
     if not found:
         return False
     playlist_id, canonical, _public = found

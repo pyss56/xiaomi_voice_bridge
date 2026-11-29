@@ -39,6 +39,8 @@ DEFAULT_CONFIG = {
     "stop_keywords": "停止播放,暂停播放,停止音乐,别播了,停一下,停播",
     "announce_mode": "short",
     "play_mode": "sequential",  # sequential | repeat_one | shuffle
+    "poll_interval_sec": 1.0,
+    "playlist_aliases": "",  # e.g. 走快跑=抖快榜,三十=三石
     "tts_char_sec": 0.20,
     "tts_tail_sec": 0.4,
     "stream_bitrate": 128,
@@ -311,7 +313,12 @@ async def _conversation_poller(hass):
     store = hass.data.setdefault(DOMAIN, {})
     seen = store.setdefault("_conv_seen", {})  # device_id -> last processed record time (ms)
     while True:
-        await asyncio.sleep(POLL_INTERVAL_SEC)
+        cfg = _get_config(hass)
+        try:
+            interval = max(0.5, float(cfg.get("poll_interval_sec", POLL_INTERVAL_SEC)))
+        except (TypeError, ValueError):
+            interval = POLL_INTERVAL_SEC
+        await asyncio.sleep(interval)
         try:
             ents = hass.data.get("xiaomi_miot", {}).get("entities", {})
             # Auto-discover every playable Xiaomi speaker that has a conversation

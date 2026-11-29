@@ -22,6 +22,8 @@
           "stop_keywords": "Stop phrases (comma-separated)",
           "announce_mode": "Announcement (off = fastest / short / full)",
           "play_mode": "Play mode (sequential / repeat_one / shuffle)",
+          "poll_interval_sec": "Voice poll interval seconds (lower = more responsive, default 1)",
+          "playlist_aliases": "Playlist aliases (format: alias=playlist,comma-separated, e.g. 走快跑=抖快榜)",
           "tts_char_sec": "TTS seconds per character",
           "tts_tail_sec": "TTS tail wait seconds",
           "stream_bitrate": "Stream bitrate"
@@ -54,6 +56,8 @@
           "stop_keywords": "Stop phrases (comma-separated)",
           "announce_mode": "Announcement (off = fastest / short / full)",
           "play_mode": "Play mode (sequential / repeat_one / shuffle)",
+          "poll_interval_sec": "Voice poll interval seconds (lower = more responsive, default 1)",
+          "playlist_aliases": "Playlist aliases (format: alias=playlist,comma-separated, e.g. 走快跑=抖快榜)",
           "tts_char_sec": "TTS seconds per character",
           "tts_tail_sec": "TTS tail wait seconds",
           "stream_bitrate": "Stream bitrate"

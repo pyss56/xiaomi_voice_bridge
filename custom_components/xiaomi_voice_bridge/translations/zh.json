@@ -22,6 +22,8 @@
           "stop_keywords": "停止播放指令词（逗号分隔）",
           "announce_mode": "播报方式（off 最快 / short 简短 / full 完整）",
           "play_mode": "播放模式（顺序 / 单曲循环 / 随机）",
+          "poll_interval_sec": "语音轮询间隔秒数（越小越跟手，默认 1）",
+          "playlist_aliases": "歌单别名（格式：别名=歌单名,逗号分隔，如 走快跑=抖快榜）",
           "tts_char_sec": "TTS 每字秒数",
           "tts_tail_sec": "TTS 尾部等待秒数",
           "stream_bitrate": "音频码率"
@@ -54,6 +56,8 @@
           "stop_keywords": "停止播放指令词（逗号分隔）",
           "announce_mode": "播报方式（off 最快 / short 简短 / full 完整）",
           "play_mode": "播放模式（顺序 / 单曲循环 / 随机）",
+          "poll_interval_sec": "语音轮询间隔秒数（越小越跟手，默认 1）",
+          "playlist_aliases": "歌单别名（格式：别名=歌单名,逗号分隔，如 走快跑=抖快榜）",
           "tts_char_sec": "TTS 每字秒数",
           "tts_tail_sec": "TTS 尾部等待秒数",
           "stream_bitrate": "音频码率"

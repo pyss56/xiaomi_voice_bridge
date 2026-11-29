@@ -97,6 +97,8 @@ def _schema(hass, current):
             {"off": "不播报（最快）", "short": "简短播报", "full": "完整播报"}),
         vol.Optional("play_mode", default=current.get("play_mode", DEFAULT_CONFIG["play_mode"])): vol.In(
             {"sequential": "顺序播放", "repeat_one": "单曲循环", "shuffle": "随机播放"}),
+        vol.Optional("poll_interval_sec", default=current.get("poll_interval_sec", DEFAULT_CONFIG["poll_interval_sec"])): vol.Coerce(float),
+        vol.Optional("playlist_aliases", default=current.get("playlist_aliases", DEFAULT_CONFIG["playlist_aliases"])): str,
         vol.Optional("stream_bitrate", default=int(current.get("stream_bitrate", DEFAULT_CONFIG["stream_bitrate"]))):
             selector.SelectSelector(
                 selector.SelectSelectorConfig(
