@@ -9,7 +9,18 @@ Home Assistant custom integration that:
 ## Layout
 
 - `__init__.py` — conversation poller, de-dup state, `xiaomi_voice_command` event, config lifecycle.
-- `music_player.py` — `xiaomi_voice_bridge.play` service, TTS / audioID lookup and the LAN MP3 stream view.
+- `music_player.py` — `xiaomi_voice_bridge.play` service, TTS / audioID lookup, the LAN MP3 stream view, ubus stop, and voice-command dispatch.
+- `playlist_player.py` — Subsonic playlist discovery, per-speaker queue, ubus playback-status polling with auto-advance, and playlist voice controls.
+
+## Voice commands
+
+- `播放<歌名>` / `点歌<歌名>` — single-song playback.
+- `播放歌单<名称>` / `随机播放歌单<名称>` — play a playlist (my playlists and shared/leaderboard playlists are searched by name; "random" shuffles the queue).
+- `下一首` / `上一首` — skip within the active queue.
+- `暂停` — pause (queue watcher won't advance while paused).
+- `停止播放` — stop and clear the queue.
+- `收藏` — star the current song into "我喜爱" (Subsonic `star`).
+- Auto-advance uses `player_get_play_status` (`play_song_detail.position/duration`) rather than a fixed timer, so a pause or manual stop never triggers the next song.
 
 ## Install
 

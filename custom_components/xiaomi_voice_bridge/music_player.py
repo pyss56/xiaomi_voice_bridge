@@ -305,13 +305,87 @@ async def async_handle_stop_command(hass, command, speaker):
         return False
 
 
+async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
+                    announce=True, announcement=None):
+    """Push a single song {id,title,artist} to a speaker via ubus.
+
+    Shared by the point-song service and the playlist queue. Returns True if
+    the ubus player_play_music call succeeded (code=0 and data.code=0).
+    """
+    song_id = str(song.get("id") or "")
+    title = song.get("title") or ""
+    artist = song.get("artist") or ""
+    if not song_id:
+        _LOGGER.warning("xiaomi_voice_bridge push_song: empty song id")
+        return False
+    audio_id = await _search_audio_id(session, cloud, title, artist)
+    local_host = str(cfg.get("local_host") or "http://127.0.0.1:8123").rstrip("/")
+    local_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
+    _LOGGER.info("xiaomi_voice_bridge: stream URL %s", local_url)
+
+    if announce:
+        text = announcement or (f"即将播放{artist}的{title}" if artist else f"即将播放{title}")
+        await _tts(session, cloud, device_id, text)
+        wait_s = _tts_wait_seconds(text, cfg)
+        _LOGGER.info("xiaomi_voice_bridge: wait %.2fs for TTS %r", wait_s, text)
+        await asyncio.sleep(wait_s)
+
+    music = {
+        "payload": {
+            "audio_type": "MUSIC",
+            "audio_items": [{
+                "item_id": {
+                    "audio_id": audio_id,
+                    "cp": {"album_id": "-1", "episode_index": 0, "id": "355454500", "name": "xiaowei"},
+                },
+                "stream": {"url": local_url},
+            }],
+            "list_params": {"listId": "-1", "loadmore_offset": 0, "origin": "xiaowei", "type": "MUSIC"},
+        },
+        "play_behavior": "REPLACE_ALL",
+    }
+    message = {"startaudioid": audio_id, "music": json.dumps(music, ensure_ascii=False)}
+    body = urllib.parse.urlencode({
+        "deviceId": device_id,
+        "method": "player_play_music",
+        "path": "mediaplayer",
+        "message": json.dumps(message, ensure_ascii=False),
+        "requestId": _rid(),
+    })
+    try:
+        text = await _post_mina(session, "/remote/ubus", body, cloud)
+        rdt = json.loads(text)
+        ok = rdt.get("code") == 0 and (rdt.get("data") or {}).get("code") == 0
+        _LOGGER.info(
+            "xiaomi_voice_bridge: push %r audioID=%s url=%s code=%s data.code=%s ok=%s",
+            title, audio_id, local_url, rdt.get("code"), (rdt.get("data") or {}).get("code"), ok,
+        )
+        return ok
+    except Exception as err:
+        _LOGGER.error("xiaomi_voice_bridge: player_play_music failed: %s", err)
+        return False
+
+
 async def async_setup(hass):
-    """Register the LAN stream view, the play service and the stop listener."""
+    """Register the LAN stream view, the play service and the voice listener."""
     hass.http.register_view(XiaomiVoiceBridgeStreamView(hass))
+
+    from . import playlist_player
 
     async def _on_voice_command(event):
         data = event.data or {}
-        await async_handle_stop_command(hass, data.get("command"), data.get("speaker"))
+        command = data.get("command")
+        speaker = data.get("speaker")
+        # Stop always wins: clear any active queue and halt playback.
+        stopped = await async_handle_stop_command(hass, command, speaker)
+        if stopped:
+            await playlist_player.stop_queue(hass, speaker or "")
+            return
+        # Playlist / next / previous / shuffle / favorite / pause.
+        try:
+            await playlist_player.handle_command(hass, command, speaker)
+        except Exception as err:
+            _LOGGER.error("xiaomi_voice_bridge playlist command failed: %s", err)
 
     hass.bus.async_listen("xiaomi_voice_command", _on_voice_command)
 
@@ -416,54 +490,12 @@ async def async_setup(hass):
         artist = attr(chosen_tag, "artist") or ""
         _LOGGER.info("xiaomi_voice_bridge: picked song id=%s title=%r artist=%r (query=%r)", song_id, title, artist, query)
 
-        # 3) Stream Subsonic audio through HA's LAN HTTP view (.mp3 path) — no full download.
-        #    Xiaomi speakers reject external https URLs but accept a LAN http URL.
-        audio_id = await _search_audio_id(session, cloud, title, artist)
-        local_host = str(cfg.get("local_host") or "http://127.0.0.1:8123").rstrip("/")
-        local_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
-        _LOGGER.info("xiaomi_voice_bridge: stream URL %s", local_url)
-
-        # 4) Play announcement TTS, then wait for it to finish before music starts.
-        #    Xiaomi ubus has no reliable "speech done" event, so estimate from text length.
-        announcement = f"即将播放{artist}的{title}" if artist else f"即将播放{title}"
-        await _tts(session, cloud, device_id, announcement)
-        wait_s = _tts_wait_seconds(announcement, cfg)
-        _LOGGER.info("xiaomi_voice_bridge: wait %.2fs for TTS %r (%d chars)", wait_s, announcement, len(announcement))
-        await asyncio.sleep(wait_s)
-
-        music = {
-            "payload": {
-                "audio_type": "MUSIC",
-                "audio_items": [{
-                    "item_id": {
-                        "audio_id": audio_id,
-                        "cp": {"album_id": "-1", "episode_index": 0, "id": "355454500", "name": "xiaowei"},
-                    },
-                    "stream": {"url": local_url},
-                }],
-                "list_params": {"listId": "-1", "loadmore_offset": 0, "origin": "xiaowei", "type": "MUSIC"},
-            },
-            "play_behavior": "REPLACE_ALL",
-        }
-        message = {
-            "startaudioid": audio_id,
-            "music": json.dumps(music, ensure_ascii=False),
-        }
-        body = urllib.parse.urlencode({
-            "deviceId": device_id,
-            "method": "player_play_music",
-            "path": "mediaplayer",
-            "message": json.dumps(message, ensure_ascii=False),
-            "requestId": _rid(),
-        })
-        try:
-            text = await _post_mina(session, "/remote/ubus", body, cloud)
-            rdt = json.loads(text)
-            _LOGGER.info(
-                "xiaomi_voice_bridge: play %r audioID=%s url=%s code=%s data.code=%s",
-                keyword, audio_id, local_url, rdt.get("code"), (rdt.get("data") or {}).get("code"),
-            )
-        except Exception as err:
-            _LOGGER.error("xiaomi_voice_bridge: player_play_music failed: %s", err)
+        # 3+4) Push the song (audioID lookup + LAN stream + TTS + ubus), shared
+        #      with playlist playback. A single song request also clears any
+        #      active playlist queue so its watcher won't advance afterwards.
+        from . import playlist_player
+        await playlist_player.stop_queue(hass, speaker)
+        await push_song(hass, session, cfg, cloud, device_id, speaker,
+                        {"id": song_id, "title": title, "artist": artist})
 
     hass.services.async_register(DOMAIN, "play", play)
