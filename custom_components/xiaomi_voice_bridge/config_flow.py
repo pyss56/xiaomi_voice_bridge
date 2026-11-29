@@ -78,6 +78,7 @@ def _schema(hass, current):
             {"text": {"type": "password"}}
         ),
         vol.Required("salt", default=current["salt"]): str,
+        vol.Required("local_host", default=current.get("local_host", DEFAULT_CONFIG["local_host"])): str,
         vol.Required("speakers", default=speakers): selector.SelectSelector(
             selector.SelectSelectorConfig(
                 options=_speaker_options(hass), multiple=True, mode="list"

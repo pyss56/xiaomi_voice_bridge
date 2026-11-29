@@ -9,6 +9,7 @@
           "user": "Subsonic 用户名",
           "password": "Subsonic 密码（用于计算 token）",
           "salt": "Subsonic salt",
+          "local_host": "HA 局域网地址（如 http://127.0.0.1:8123）",
           "speaker": "小爱音箱（media_player 实体）"
         }
       }
@@ -26,6 +27,7 @@
           "user": "Subsonic 用户名",
           "password": "Subsonic 密码",
           "salt": "Subsonic salt",
+          "local_host": "HA 局域网地址（如 http://127.0.0.1:8123）",
           "speaker": "小爱音箱（media_player 实体）"
         }
       }

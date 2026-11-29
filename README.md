@@ -22,4 +22,4 @@ triggers:
 
 ## Configuration
 
-Configure Subsonic base URL / credentials / speakers in the integration options UI.
+Configure Subsonic base URL / credentials / speakers / local_host (HA LAN base URL, e.g. http://127.0.0.1:8123) in the integration options UI. Real credentials stay in HA local .storage, never in this repo.

@@ -33,13 +33,13 @@ DEFAULT_CONFIG = {
     "salt": "your_salt",
     "speaker": "media_player.xiaomi_speaker_play_control",
     "speakers": ["media_player.xiaomi_speaker_play_control"],
+    "local_host": "http://127.0.0.1:8123",
     "trigger_keywords": "播放,放,来一首,点歌",
     "exclude_keywords": "暂停,停止,关闭,空调",
     "tts_char_sec": 0.20,
     "tts_tail_sec": 0.4,
     "stream_bitrate": 128,
 }
-LOCAL_HOST = "http://127.0.0.1:8123"
 WWW_DIR = "/config/www/xiaomi"
 DEFAULT_AUDIO_ID = "1732418460076477549"
 MINA_BASE = "https://api2.mina.mi.com"
@@ -764,9 +764,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         _LOGGER.info("xiaomi_voice_bridge: picked song id=%s title=%r artist=%r (query=%r)", song_id, title, artist, query)
 
         # 3) Stream Subsonic audio through HA's LAN HTTP view (.mp3 path) — no full download.
-        #    Xiaomi speakers reject external https URLs but accept http://127.0.0.1:8123.
+        #    Xiaomi speakers reject external https URLs but accept a LAN http URL.
         audio_id = await _search_audio_id(session, cloud, title, artist)
-        local_url = f"{LOCAL_HOST}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
+        local_host = str(cfg.get("local_host") or "http://127.0.0.1:8123").rstrip("/")
+        local_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
         _LOGGER.info("xiaomi_voice_bridge: stream URL %s", local_url)
 
         # 4) Play announcement TTS, then wait for it to finish before music starts.

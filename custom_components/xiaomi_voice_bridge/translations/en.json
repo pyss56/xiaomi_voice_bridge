@@ -9,6 +9,7 @@
           "user": "Subsonic username",
           "password": "Subsonic password (used to compute the token)",
           "salt": "Subsonic salt",
+          "local_host": "HA LAN base URL (e.g. http://127.0.0.1:8123)",
           "speaker": "Xiaomi speaker (media_player entity)"
         }
       }
@@ -26,6 +27,7 @@
           "user": "Subsonic username",
           "password": "Subsonic password",
           "salt": "Subsonic salt",
+          "local_host": "HA LAN base URL (e.g. http://127.0.0.1:8123)",
           "speaker": "Xiaomi speaker (media_player entity)"
         }
       }
