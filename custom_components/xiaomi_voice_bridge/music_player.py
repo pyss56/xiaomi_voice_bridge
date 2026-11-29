@@ -249,9 +249,71 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
         return out
 
 
+# Stop/pause phrases handled by the ubus stop listener. Kept separate from the
+# play service's exclude_keywords on purpose: a stop command should actively
+# stop whatever the plugin pushed, not just be ignored.
+STOP_PHRASES = (
+    "停止播放", "暂停播放", "停止音乐", "暂停音乐", "停止歌曲", "暂停歌曲",
+    "别播了", "不播了", "别唱了", "停一下", "别放了", "不要播放", "停播",
+)
+
+
+async def _ubus_play_operation(session, cloud, device_id, action):
+    """Send ubus player_play_operation (same channel as player_play_music).
+
+    songloft uses method=player_play_operation, path=mediaplayer with
+    message={"action": "stop"|"pause", "media": "app_ios"}. This is what
+    actually stops a third-party stream pushed by player_play_music; the
+    MIOT pause action on the media_player entity does not reliably do so.
+    """
+    message = {"action": action, "media": "app_ios"}
+    body = urllib.parse.urlencode({
+        "deviceId": device_id,
+        "method": "player_play_operation",
+        "path": "mediaplayer",
+        "message": json.dumps(message, ensure_ascii=False),
+        "requestId": _rid(),
+    })
+    text = await _post_mina(session, "/remote/ubus", body, cloud)
+    rdt = json.loads(text)
+    ok = rdt.get("code") == 0 and (rdt.get("data") or {}).get("code") == 0
+    _LOGGER.info("xiaomi_voice_bridge: ubus %s device=%s ok=%s resp=%s",
+                 action, device_id, ok, json.dumps(rdt, ensure_ascii=False)[:200])
+    return ok
+
+
+async def async_handle_stop_command(hass, command, speaker):
+    """Stop playback on `speaker` if `command` is a stop/pause phrase."""
+    command = (command or "").strip()
+    if not any(p in command for p in STOP_PHRASES):
+        return False
+    speaker = (speaker or "").strip()
+    if not speaker:
+        cfg = _get_config(hass)
+        speakers = cfg.get("speakers") or [cfg.get("speaker")]
+        speaker = speakers[0] if speakers else ""
+    cloud, device_id, diag = _miot_credentials(hass, speaker)
+    if cloud is None or not device_id:
+        _LOGGER.warning("xiaomi_voice_bridge stop: no creds/device for %s (%s)", speaker, diag)
+        return False
+    session = async_get_clientsession(hass)
+    try:
+        await _ubus_play_operation(session, cloud, device_id, "stop")
+        return True
+    except Exception as err:
+        _LOGGER.error("xiaomi_voice_bridge stop failed for %s: %s", speaker, err)
+        return False
+
+
 async def async_setup(hass):
-    """Register the LAN stream view and the point-song play service."""
+    """Register the LAN stream view, the play service and the stop listener."""
     hass.http.register_view(XiaomiVoiceBridgeStreamView(hass))
+
+    async def _on_voice_command(event):
+        data = event.data or {}
+        await async_handle_stop_command(hass, data.get("command"), data.get("speaker"))
+
+    hass.bus.async_listen("xiaomi_voice_command", _on_voice_command)
 
     async def play(call: ServiceCall) -> None:
         cfg = _get_config(hass)
