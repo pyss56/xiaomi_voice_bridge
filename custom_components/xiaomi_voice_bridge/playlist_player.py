@@ -155,15 +155,37 @@ async def find_playlist(session, cfg, spoken_name):
     # "榜单·抖快榜排行榜" over the exact one.
     partial.sort(key=lambda p: (bool(p.get("public")), abs(len(norm(p.get("name"))) - len(nname))))
     chosen = (exact or partial)[0] if (exact or partial) else None
-    if not chosen and name:
-        # Fuzzy fallback for ASR homophones (e.g. 三十 -> 三石). Only accept a
-        # unique same-length candidate to avoid matching an unrelated playlist.
-        fuzzy = [p for p in plays
-                 if len(p.get("name") or "") == len(name)
-                 and sum(a == b for a, b in zip((p.get("name") or ""), name)) >= len(name) - 1]
-        if len(fuzzy) == 1:
-            chosen = fuzzy[0]
-            _LOGGER.info("xiaomi_voice_bridge playlist fuzzy %r -> %r", name, chosen.get("name"))
+    if not chosen and name and len(nname) >= 2:
+        # Fuzzy fallback for ASR errors (三十->三石, 抖快榜->走快跑). Score each
+        # candidate by the best character-overlap against any same-length
+        # substring of its normalized name. Accept only a UNIQUE top scorer
+        # meeting a threshold, to avoid matching an unrelated playlist.
+        def lcs(a, b):
+            prev = [0] * (len(b) + 1)
+            for ca in a:
+                cur = [0]
+                for j, cb in enumerate(b):
+                    cur.append(prev[j] + 1 if ca == cb else max(prev[j + 1], cur[j]))
+                prev = cur
+            return prev[-1]
+        scored = []
+        for p in plays:
+            npname = norm(p.get("name") or "")
+            if not npname:
+                continue
+            best = 0
+            for k in range(max(1, len(nname) - 1), min(len(npname), len(nname) + 1) + 1):
+                for i in range(0, len(npname) - k + 1):
+                    best = max(best, lcs(nname, npname[i:i + k]))
+            scored.append((best, p))
+        scored.sort(key=lambda t: t[0], reverse=True)
+        if scored and scored[0][0] >= 1:
+            top = scored[0][0]
+            winners = [p for s, p in scored if s == top]
+            if len(winners) == 1:
+                chosen = winners[0]
+                _LOGGER.info("xiaomi_voice_bridge playlist fuzzy %r -> %r (score=%d)",
+                             name, chosen.get("name"), top)
     if not chosen:
         _LOGGER.info("xiaomi_voice_bridge playlist %r not found among %d playlists", name, len(plays))
         return None
