@@ -28,7 +28,10 @@ from .music_player import (
 )
 
 # Voice phrases (defaults; overridable in the integration options UI)
-DEF_PLAYLIST_PREFIXES = ("播放我的歌单", "放我的歌单", "播放歌单", "放歌单", "我的歌单", "播放列表")
+DEF_PLAYLIST_PREFIXES = (
+    "播放我的歌单", "放我的歌单", "播放歌单", "放歌单", "我的歌单", "播放列表",
+    "播放榜单", "榜单",  # leaderboards are playlists too (榜单·抖快榜 etc.)
+)
 DEF_FAVORITE_PHRASES = ("收藏", "加入我喜爱", "我喜欢")
 DEF_NEXT_PHRASES = ("下一首", "下首歌", "切歌", "下一曲")
 DEF_PREV_PHRASES = ("上一首", "上首歌", "上一曲")
@@ -54,7 +57,7 @@ def is_playlist_or_control(command, cfg=None):
     c = (command or "").strip()
     if not c:
         return False
-    pl = _phrases(cfg, "playlist_keywords", DEF_PLAYLIST_PREFIXES)
+    pl = _phrases(cfg, "playlist_keywords", DEF_PLAYLIST_PREFIXES) + ("播放榜单", "榜单")
     fav = _phrases(cfg, "favorite_keywords", DEF_FAVORITE_PHRASES)
     nxt = _phrases(cfg, "next_keywords", DEF_NEXT_PHRASES)
     prv = _phrases(cfg, "prev_keywords", DEF_PREV_PHRASES)
@@ -132,17 +135,25 @@ async def find_playlist(session, cfg, spoken_name):
     if not plays:
         return None
     name = (spoken_name or "").strip()
+    # Normalize away separators (榜单·抖快榜 -> 榜单抖快榜) so ASR text without
+    # the middle dot still matches. Keep original names for scoring/display.
+    def norm(s):
+        return re.sub(r"[\s·・.．\-—_、,，:：]", "", s or "").lower()
+    nname = norm(name)
     exact, partial = [], []
     for p in plays:
         pname = (p.get("name") or "").strip()
         if not pname:
             continue
-        if pname == name:
+        npname = norm(pname)
+        if npname == nname:
             exact.append(p)
-        elif name and name in pname:
+        elif nname and (nname in npname or npname in nname):
             partial.append(p)
-    exact.sort(key=lambda p: bool(p.get("public")))
-    partial.sort(key=lambda p: bool(p.get("public")))
+    exact.sort(key=lambda p: (bool(p.get("public")), len(p.get("name") or "")))
+    # Prefer the tightest (shortest) name so "榜单抖快榜" doesn't pick a longer
+    # "榜单·抖快榜排行榜" over the exact one.
+    partial.sort(key=lambda p: (bool(p.get("public")), abs(len(norm(p.get("name"))) - len(nname))))
     chosen = (exact or partial)[0] if (exact or partial) else None
     if not chosen and name:
         # Fuzzy fallback for ASR homophones (e.g. 三十 -> 三石). Only accept a
@@ -434,7 +445,7 @@ async def handle_command(hass, command, speaker):
     if not speaker:
         speakers = cfg.get("speakers") or [cfg.get("speaker")]
         speaker = speakers[0] if speakers else ""
-    pl = _phrases(cfg, "playlist_keywords", DEF_PLAYLIST_PREFIXES)
+    pl = _phrases(cfg, "playlist_keywords", DEF_PLAYLIST_PREFIXES) + ("播放榜单", "榜单")
     fav = _phrases(cfg, "favorite_keywords", DEF_FAVORITE_PHRASES)
     nxt = _phrases(cfg, "next_keywords", DEF_NEXT_PHRASES)
     prv = _phrases(cfg, "prev_keywords", DEF_PREV_PHRASES)

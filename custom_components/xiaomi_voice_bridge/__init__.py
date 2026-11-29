@@ -30,7 +30,7 @@ DEFAULT_CONFIG = {
     "local_host": "http://127.0.0.1:8123",
     "trigger_keywords": "播放,放,来一首,点歌",
     "exclude_keywords": "暂停,停止,关闭,空调",
-    "playlist_keywords": "播放我的歌单,放我的歌单,播放歌单,放歌单,我的歌单,播放列表",
+    "playlist_keywords": "播放我的歌单,放我的歌单,播放歌单,放歌单,我的歌单,播放列表,播放榜单,榜单",
     "next_keywords": "下一首,下首歌,下一曲,切歌",
     "prev_keywords": "上一首,上首歌,上一曲",
     "shuffle_keywords": "随机播放,随机",
