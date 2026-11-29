@@ -2,15 +2,27 @@
   "config": {
     "step": {
       "user": {
-        "title": "Xiaomi Voice Bridge setup",
-        "description": "Configure the Subsonic server and the Xiaomi speaker used for voice song requests.",
+        "title": "Xiaomi Voice Bridge",
+        "description": "Configure Subsonic server and Xiaomi speakers for voice playback.",
         "data": {
-          "base_url": "Subsonic REST base URL (e.g. https://music.example.com/rest)",
+          "base_url": "Subsonic REST base URL",
           "user": "Subsonic username",
-          "password": "Subsonic password (used to compute the token)",
+          "password": "Subsonic password (for token)",
           "salt": "Subsonic salt",
           "local_host": "HA LAN base URL (e.g. http://127.0.0.1:8123)",
-          "speaker": "Xiaomi speaker (media_player entity)"
+          "speakers": "Xiaomi speakers (multi-select)",
+          "trigger_keywords": "Song request triggers (comma-separated)",
+          "exclude_keywords": "Song request exclusions (comma-separated)",
+          "playlist_keywords": "Playlist command phrases (comma-separated)",
+          "next_keywords": "Next-track phrases (comma-separated)",
+          "prev_keywords": "Previous-track phrases (comma-separated)",
+          "shuffle_keywords": "Shuffle phrases (comma-separated)",
+          "favorite_keywords": "Favorite phrases (comma-separated)",
+          "pause_keywords": "Pause phrases (comma-separated)",
+          "stop_keywords": "Stop phrases (comma-separated)",
+          "tts_char_sec": "TTS seconds per character",
+          "tts_tail_sec": "TTS tail wait seconds",
+          "stream_bitrate": "Stream bitrate"
         }
       }
     },
@@ -21,14 +33,26 @@
   "options": {
     "step": {
       "init": {
-        "title": "Xiaomi Voice Bridge options",
+        "title": "Xiaomi Voice Bridge Options",
         "data": {
           "base_url": "Subsonic REST base URL",
           "user": "Subsonic username",
           "password": "Subsonic password",
           "salt": "Subsonic salt",
           "local_host": "HA LAN base URL (e.g. http://127.0.0.1:8123)",
-          "speaker": "Xiaomi speaker (media_player entity)"
+          "speakers": "Xiaomi speakers (multi-select)",
+          "trigger_keywords": "Song request triggers (comma-separated)",
+          "exclude_keywords": "Song request exclusions (comma-separated)",
+          "playlist_keywords": "Playlist command phrases (comma-separated)",
+          "next_keywords": "Next-track phrases (comma-separated)",
+          "prev_keywords": "Previous-track phrases (comma-separated)",
+          "shuffle_keywords": "Shuffle phrases (comma-separated)",
+          "favorite_keywords": "Favorite phrases (comma-separated)",
+          "pause_keywords": "Pause phrases (comma-separated)",
+          "stop_keywords": "Stop phrases (comma-separated)",
+          "tts_char_sec": "TTS seconds per character",
+          "tts_tail_sec": "TTS tail wait seconds",
+          "stream_bitrate": "Stream bitrate"
         }
       }
     }

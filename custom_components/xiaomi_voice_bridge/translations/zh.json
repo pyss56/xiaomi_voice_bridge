@@ -10,7 +10,19 @@
           "password": "Subsonic 密码（用于计算 token）",
           "salt": "Subsonic salt",
           "local_host": "HA 局域网地址（如 http://127.0.0.1:8123）",
-          "speaker": "小爱音箱（media_player 实体）"
+          "speakers": "小爱音箱（可多选）",
+          "trigger_keywords": "点歌触发词（逗号分隔）",
+          "exclude_keywords": "点歌排除词（逗号分隔）",
+          "playlist_keywords": "歌单指令词（逗号分隔，如 播放歌单,我的歌单）",
+          "next_keywords": "下一首指令词（逗号分隔）",
+          "prev_keywords": "上一首指令词（逗号分隔）",
+          "shuffle_keywords": "随机播放指令词（逗号分隔）",
+          "favorite_keywords": "收藏指令词（逗号分隔）",
+          "pause_keywords": "暂停指令词（逗号分隔）",
+          "stop_keywords": "停止播放指令词（逗号分隔）",
+          "tts_char_sec": "TTS 每字秒数",
+          "tts_tail_sec": "TTS 尾部等待秒数",
+          "stream_bitrate": "音频码率"
         }
       }
     },
@@ -28,7 +40,19 @@
           "password": "Subsonic 密码",
           "salt": "Subsonic salt",
           "local_host": "HA 局域网地址（如 http://127.0.0.1:8123）",
-          "speaker": "小爱音箱（media_player 实体）"
+          "speakers": "小爱音箱（可多选）",
+          "trigger_keywords": "点歌触发词（逗号分隔）",
+          "exclude_keywords": "点歌排除词（逗号分隔）",
+          "playlist_keywords": "歌单指令词（逗号分隔，如 播放歌单,我的歌单）",
+          "next_keywords": "下一首指令词（逗号分隔）",
+          "prev_keywords": "上一首指令词（逗号分隔）",
+          "shuffle_keywords": "随机播放指令词（逗号分隔）",
+          "favorite_keywords": "收藏指令词（逗号分隔）",
+          "pause_keywords": "暂停指令词（逗号分隔）",
+          "stop_keywords": "停止播放指令词（逗号分隔）",
+          "tts_char_sec": "TTS 每字秒数",
+          "tts_tail_sec": "TTS 尾部等待秒数",
+          "stream_bitrate": "音频码率"
         }
       }
     }

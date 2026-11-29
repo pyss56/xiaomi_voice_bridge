@@ -285,11 +285,12 @@ async def _ubus_play_operation(session, cloud, device_id, action):
 async def async_handle_stop_command(hass, command, speaker):
     """Stop playback on `speaker` if `command` is a stop/pause phrase."""
     command = (command or "").strip()
-    if not any(p in command for p in STOP_PHRASES):
+    cfg = _get_config(hass)
+    stop_phrases = tuple(p.strip() for p in str(cfg.get("stop_keywords") or "").split(",") if p.strip()) or STOP_PHRASES
+    if not any(p in command for p in stop_phrases):
         return False
     speaker = (speaker or "").strip()
     if not speaker:
-        cfg = _get_config(hass)
         speakers = cfg.get("speakers") or [cfg.get("speaker")]
         speaker = speakers[0] if speakers else ""
     cloud, device_id, diag = _miot_credentials(hass, speaker)
@@ -399,7 +400,7 @@ async def async_setup(hass):
         # here so we never say "正在搜索" or push a bogus single song for them.
         if command:
             from . import playlist_player
-            if playlist_player.is_playlist_or_control(command):
+            if playlist_player.is_playlist_or_control(command, cfg):
                 _LOGGER.debug("xiaomi_voice_bridge.play: skip playlist/control command %r", command)
                 return
 

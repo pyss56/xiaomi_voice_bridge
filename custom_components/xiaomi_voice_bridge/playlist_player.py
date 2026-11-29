@@ -27,19 +27,25 @@ from .music_player import (
     push_song,
 )
 
-# Voice phrases
-PLAYLIST_PREFIXES = (
-    "播放我的歌单", "放我的歌单", "播放歌单", "放歌单", "来一首歌单",
-    "唱歌单", "播放列表", "我的歌单",
-)
-FAVORITE_PHRASES = ("收藏", "加入我喜爱", "加到我喜爱", "我喜欢", "点个赞", "收藏这首歌")
-NEXT_PHRASES = ("下一首", "下首歌", "切歌", "下一曲", "下一首歌")
-PREV_PHRASES = ("上一首", "上首歌", "上一曲", "上一首歌")
-SHUFFLE_PHRASES = ("随机播放", "随机", " shuffle")
-PAUSE_PHRASES = ("暂停", "先停", "暂停播放")
+# Voice phrases (defaults; overridable in the integration options UI)
+DEF_PLAYLIST_PREFIXES = ("播放我的歌单", "放我的歌单", "播放歌单", "放歌单", "我的歌单", "播放列表")
+DEF_FAVORITE_PHRASES = ("收藏", "加入我喜爱", "我喜欢")
+DEF_NEXT_PHRASES = ("下一首", "下首歌", "切歌", "下一曲")
+DEF_PREV_PHRASES = ("上一首", "上首歌", "上一曲")
+DEF_SHUFFLE_PHRASES = ("随机播放", "随机")
+DEF_PAUSE_PHRASES = ("暂停", "先停")
+DEF_STOP_PHRASES = ("停止播放", "停止音乐", "别播了", "停一下", "停播")
 
 
-def is_playlist_or_control(command):
+def _phrases(cfg, key, default):
+    """Read a comma-separated phrase list from config, fall back to default."""
+    raw = (cfg or {}).get(key)
+    if raw is None or raw == "":
+        return default
+    return tuple(p.strip() for p in str(raw).split(",") if p.strip()) or default
+
+
+def is_playlist_or_control(command, cfg=None):
     """True if a voice command belongs to playlist/control, not single-song play.
 
     Used by the play service to avoid double handling: the poller fires the
@@ -48,11 +54,18 @@ def is_playlist_or_control(command):
     c = (command or "").strip()
     if not c:
         return False
-    if any(p in c for p in PLAYLIST_PREFIXES):
+    pl = _phrases(cfg, "playlist_keywords", DEF_PLAYLIST_PREFIXES)
+    fav = _phrases(cfg, "favorite_keywords", DEF_FAVORITE_PHRASES)
+    nxt = _phrases(cfg, "next_keywords", DEF_NEXT_PHRASES)
+    prv = _phrases(cfg, "prev_keywords", DEF_PREV_PHRASES)
+    shf = _phrases(cfg, "shuffle_keywords", DEF_SHUFFLE_PHRASES)
+    pau = _phrases(cfg, "pause_keywords", DEF_PAUSE_PHRASES)
+    stp = _phrases(cfg, "stop_keywords", DEF_STOP_PHRASES)
+    if any(p in c for p in pl):
         return True
-    if any(p in c for p in FAVORITE_PHRASES + NEXT_PHRASES + PREV_PHRASES + PAUSE_PHRASES):
+    if any(p in c for p in fav + nxt + prv + pau + stp):
         return True
-    if "随机" in c and "播放" in c:
+    if any(p in c for p in shf):
         return True
     return False
 
@@ -62,6 +75,11 @@ STATUS_POLL_SEC = 2
 # A song is considered finished when ubus position reaches duration - TAIL_SEC,
 # or when position wraps back to ~0 (the speaker looping the single stream).
 TAIL_SEC = 3.0
+# Never conclude "finished" before this fraction of the expected duration has
+# elapsed (or MIN_PLAY_SEC, whichever is smaller). Guards against a bogus idle
+# status right after playback starts causing an immediate skip.
+MIN_PLAY_RATIO = 0.5
+MIN_PLAY_SEC = 20.0
 
 
 def _subsonic_params(cfg, extra):
@@ -254,6 +272,8 @@ async def _advance(hass, speaker, direction):
             return False
     queue["pos"] = new_pos
     queue["generation"] = queue.get("generation", 0) + 1
+    queue["started_at"] = time.time()
+    queue["_last_pos"] = 0.0
     song = _current_song(queue)
     if not song:
         return False
@@ -299,8 +319,12 @@ async def _watch_queue(hass, speaker, generation):
             # Song finished when: position near end, OR position wrapped back
             # to ~0 (speaker looped the stream), OR status idle with duration.
             wrapped = last_pos > 10 and pos < last_pos - 10
-            finished = (dur > 0 and pos >= dur - TAIL_SEC) or wrapped or (
-                status in (0, 3) and dur == 0 and expected > 0 and pos == 0)
+            elapsed = time.time() - queue.get("started_at", time.time())
+            min_play = min(expected * MIN_PLAY_RATIO, MIN_PLAY_SEC) if expected > 0 else MIN_PLAY_SEC
+            guarded = elapsed >= min_play  # don't trust an idle status right after start
+            finished = guarded and (
+                (dur > 0 and pos >= dur - TAIL_SEC) or wrapped or (
+                    status in (0, 3) and dur == 0 and expected > 0 and pos == 0))
             if finished:
                 _LOGGER.info("xiaomi_voice_bridge playlist %s song finished (pos=%.1f dur=%.1f wrapped=%s)",
                              speaker, pos, dur, wrapped)
@@ -410,9 +434,15 @@ async def handle_command(hass, command, speaker):
     if not speaker:
         speakers = cfg.get("speakers") or [cfg.get("speaker")]
         speaker = speakers[0] if speakers else ""
+    pl = _phrases(cfg, "playlist_keywords", DEF_PLAYLIST_PREFIXES)
+    fav = _phrases(cfg, "favorite_keywords", DEF_FAVORITE_PHRASES)
+    nxt = _phrases(cfg, "next_keywords", DEF_NEXT_PHRASES)
+    prv = _phrases(cfg, "prev_keywords", DEF_PREV_PHRASES)
+    shf = _phrases(cfg, "shuffle_keywords", DEF_SHUFFLE_PHRASES)
+    pau = _phrases(cfg, "pause_keywords", DEF_PAUSE_PHRASES)
 
     # Favorite: add the currently playing song to love (or named playlist)
-    if any(p in command for p in FAVORITE_PHRASES):
+    if any(p in command for p in fav):
         queue = _queues(hass).get(speaker)
         song = _current_song(queue) if queue else None
         if not song:
@@ -424,13 +454,13 @@ async def handle_command(hass, command, speaker):
         return ok
 
     # Next / previous
-    if any(p in command for p in NEXT_PHRASES):
+    if any(p in command for p in nxt):
         return await _advance(hass, speaker, +1)
-    if any(p in command for p in PREV_PHRASES):
+    if any(p in command for p in prv):
         return await _advance(hass, speaker, -1)
 
     # Pause: pause ubus, mark queue paused so watcher won't advance
-    if any(p in command for p in PAUSE_PHRASES):
+    if any(p in command for p in pau):
         queue = _queues(hass).get(speaker)
         if not queue:
             return False
@@ -444,7 +474,7 @@ async def handle_command(hass, command, speaker):
         return ok
 
     # Shuffle toggle for an active queue
-    if any(p in command for p in SHUFFLE_PHRASES) and not any(p in command for p in PLAYLIST_PREFIXES):
+    if any(p in command for p in shf) and not any(p in command for p in pl):
         queue = _queues(hass).get(speaker)
         if not queue:
             return False
@@ -459,8 +489,9 @@ async def handle_command(hass, command, speaker):
         return True
 
     # Play playlist: "播放歌单 <name>" / "播放列表 <name>" / "随机播放歌单 <name>"
+    # Try longer prefixes first so "播放我的歌单" wins over "我的歌单"/"播放".
     name = None
-    for prefix in PLAYLIST_PREFIXES:
+    for prefix in sorted(pl, key=len, reverse=True):
         if command.startswith(prefix):
             name = command[len(prefix):].strip(" ，,。的")
             break
@@ -475,5 +506,5 @@ async def handle_command(hass, command, speaker):
         return False
     playlist_id, canonical, _public = found
     songs = await playlist_songs(session, cfg, playlist_id)
-    shuffle = any(p in command for p in SHUFFLE_PHRASES)
+    shuffle = any(p in command for p in shf)
     return await start_playlist(hass, cfg, speaker, playlist_id, canonical, songs, shuffle=shuffle)
