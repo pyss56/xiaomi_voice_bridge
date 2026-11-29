@@ -1,0 +1,34 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Xiaomi Voice Bridge setup",
+        "description": "Configure the Subsonic server and the Xiaomi speaker used for voice song requests.",
+        "data": {
+          "base_url": "Subsonic REST base URL (e.g. https://music.example.com/rest)",
+          "user": "Subsonic username",
+          "password": "Subsonic password (used to compute the token)",
+          "salt": "Subsonic salt",
+          "speaker": "Xiaomi speaker (media_player entity)"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Only one Xiaomi Voice Bridge instance is allowed."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Xiaomi Voice Bridge options",
+        "data": {
+          "base_url": "Subsonic REST base URL",
+          "user": "Subsonic username",
+          "password": "Subsonic password",
+          "salt": "Subsonic salt",
+          "speaker": "Xiaomi speaker (media_player entity)"
+        }
+      }
+    }
+  }
+}

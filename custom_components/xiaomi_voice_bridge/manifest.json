@@ -1,0 +1,12 @@
+{
+  "domain": "xiaomi_voice_bridge",
+  "name": "Xiaomi Voice Bridge (小爱语音指令桥)",
+  "codeowners": ["@pyss56"],
+  "config_flow": true,
+  "dependencies": [],
+  "after_dependencies": ["xiaomi_miot"],
+  "documentation": "https://github.com/pyss56/lxserver",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "version": "1.0.0"
+}

@@ -1,0 +1,35 @@
+play:
+  name: 语音点歌
+  description: 从 Subsonic 曲库搜歌并在小爱音箱播放（歌词模式）。可传原始语音指令由插件按前端配置的关键词判断，也可直接传 keyword。
+  fields:
+    command:
+      name: 原始语音指令
+      description: 小爱 conversation 识别出的原始文本；插件按前端配置的触发/排除关键词判断是否点歌并提取歌名
+      required: false
+      selector:
+        text:
+    trigger_entity:
+      name: 触发实体
+      description: 触发的 conversation sensor 实体 id，用于选择对应音箱播放
+      required: false
+      selector:
+        entity:
+          domain: sensor
+    keyword:
+      name: 歌名关键词（直接指定）
+      description: 直接指定要搜索的歌曲名或歌手名，传了它则忽略 command 的关键词判断
+      required: false
+      selector:
+        text:
+    speaker_override:
+      name: 指定播放音箱（内部使用）
+      description: 直接指定 media_player.*_play_control 实体，绕过 trigger_entity 映射
+      required: false
+      selector:
+        text:
+    probe_only:
+      name: 仅诊断（内部使用）
+      description: 只做探测与日志输出，不真正点歌
+      required: false
+      selector:
+        boolean:

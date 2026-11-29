@@ -1,0 +1,34 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Xiaomi Voice Bridge 语音点歌",
+        "description": "配置 Subsonic 服务器与用于语音点歌的小爱音箱。",
+        "data": {
+          "base_url": "Subsonic REST 地址（如 https://music.example.com/rest）",
+          "user": "Subsonic 用户名",
+          "password": "Subsonic 密码（用于计算 token）",
+          "salt": "Subsonic salt",
+          "speaker": "小爱音箱（media_player 实体）"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "只允许配置一个 Xiaomi Voice Bridge 实例。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Xiaomi Voice Bridge 选项",
+        "data": {
+          "base_url": "Subsonic REST 地址",
+          "user": "Subsonic 用户名",
+          "password": "Subsonic 密码",
+          "salt": "Subsonic salt",
+          "speaker": "小爱音箱（media_player 实体）"
+        }
+      }
+    }
+  }
+}
