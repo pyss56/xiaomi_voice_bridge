@@ -1,0 +1,70 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Xiaomi Voice Bridge",
+        "description": "Configure Subsonic server and Xiaomi speakers for voice playback.",
+        "data": {
+          "base_url": "Subsonic REST base URL",
+          "user": "Subsonic username",
+          "password": "Subsonic password (for token)",
+          "salt": "Subsonic salt",
+          "local_host": "HA LAN base URL (e.g. http://127.0.0.1:8123)",
+          "speakers": "Xiaomi speakers (multi-select)",
+          "trigger_keywords": "Song request triggers (comma-separated)",
+          "exclude_keywords": "Song request exclusions (comma-separated)",
+          "playlist_keywords": "Playlist command phrases (comma-separated)",
+          "next_keywords": "Next-track phrases (comma-separated)",
+          "prev_keywords": "Previous-track phrases (comma-separated)",
+          "shuffle_keywords": "Shuffle phrases (comma-separated)",
+          "favorite_keywords": "Favorite phrases (comma-separated)",
+          "favorite_playlist_id": "Favorite target playlist (my playlists; empty = star/love)",
+          "pause_keywords": "Pause phrases (comma-separated)",
+          "stop_keywords": "Stop phrases (comma-separated)",
+          "announce_mode": "Announcement (off = fastest / short / full)",
+          "play_mode": "Play mode (sequential / repeat_one / shuffle)",
+          "poll_interval_sec": "Voice poll interval seconds (lower = more responsive, default 1)",
+          "playlist_aliases": "Playlist aliases (format: alias=playlist,comma-separated, e.g. 走快跑=抖快榜)",
+          "tts_char_sec": "TTS seconds per character",
+          "tts_tail_sec": "TTS tail wait seconds",
+          "stream_bitrate": "Stream bitrate"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Only one Xiaomi Voice Bridge instance is allowed."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Xiaomi Voice Bridge Options",
+        "data": {
+          "base_url": "Subsonic REST base URL",
+          "user": "Subsonic username",
+          "password": "Subsonic password",
+          "salt": "Subsonic salt",
+          "local_host": "HA LAN base URL (e.g. http://127.0.0.1:8123)",
+          "speakers": "Xiaomi speakers (multi-select)",
+          "trigger_keywords": "Song request triggers (comma-separated)",
+          "exclude_keywords": "Song request exclusions (comma-separated)",
+          "playlist_keywords": "Playlist command phrases (comma-separated)",
+          "next_keywords": "Next-track phrases (comma-separated)",
+          "prev_keywords": "Previous-track phrases (comma-separated)",
+          "shuffle_keywords": "Shuffle phrases (comma-separated)",
+          "favorite_keywords": "Favorite phrases (comma-separated)",
+          "favorite_playlist_id": "Favorite target playlist (my playlists; empty = star/love)",
+          "pause_keywords": "Pause phrases (comma-separated)",
+          "stop_keywords": "Stop phrases (comma-separated)",
+          "announce_mode": "Announcement (off = fastest / short / full)",
+          "play_mode": "Play mode (sequential / repeat_one / shuffle)",
+          "poll_interval_sec": "Voice poll interval seconds (lower = more responsive, default 1)",
+          "playlist_aliases": "Playlist aliases (format: alias=playlist,comma-separated, e.g. 走快跑=抖快榜)",
+          "tts_char_sec": "TTS seconds per character",
+          "tts_tail_sec": "TTS tail wait seconds",
+          "stream_bitrate": "Stream bitrate"
+        }
+      }
+    }
+  }
+}

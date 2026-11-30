@@ -133,10 +133,26 @@ def _schema(hass, current, playlist_options=None):
         ),
         vol.Optional("pause_keywords", default=current.get("pause_keywords", DEFAULT_CONFIG["pause_keywords"])): str,
         vol.Optional("stop_keywords", default=current.get("stop_keywords", DEFAULT_CONFIG["stop_keywords"])): str,
-        vol.Optional("announce_mode", default=current.get("announce_mode", DEFAULT_CONFIG["announce_mode"])): vol.In(
-            {"off": "不播报（最快）", "short": "简短播报", "full": "完整播报"}),
-        vol.Optional("play_mode", default=current.get("play_mode", DEFAULT_CONFIG["play_mode"])): vol.In(
-            {"sequential": "顺序播放", "repeat_one": "单曲循环", "shuffle": "随机播放"}),
+        vol.Optional("announce_mode", default=current.get("announce_mode", DEFAULT_CONFIG["announce_mode"])):
+            selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        {"value": "off", "label": "不播报（最快）"},
+                        {"value": "short", "label": "简短播报"},
+                        {"value": "full", "label": "完整播报"},
+                    ], mode="dropdown",
+                )
+            ),
+        vol.Optional("play_mode", default=current.get("play_mode", DEFAULT_CONFIG["play_mode"])):
+            selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        {"value": "sequential", "label": "顺序播放"},
+                        {"value": "repeat_one", "label": "单曲循环"},
+                        {"value": "shuffle", "label": "随机播放"},
+                    ], mode="dropdown",
+                )
+            ),
         vol.Optional("poll_interval_sec", default=current.get("poll_interval_sec", DEFAULT_CONFIG["poll_interval_sec"])): vol.Coerce(float),
         vol.Optional("playlist_aliases", default=current.get("playlist_aliases", DEFAULT_CONFIG["playlist_aliases"])): str,
         vol.Optional("stream_bitrate", default=int(current.get("stream_bitrate", DEFAULT_CONFIG["stream_bitrate"]))):
