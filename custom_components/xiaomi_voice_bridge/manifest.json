@@ -1,6 +1,7 @@
 {
   "domain": "xiaomi_voice_bridge",
   "name": "Xiaomi Voice Bridge (小爱语音指令桥)",
+  "icon": "mdi:microphone-variant",
   "codeowners": ["@pyss56"],
   "config_flow": true,
   "dependencies": [],

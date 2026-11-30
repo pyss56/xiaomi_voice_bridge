@@ -1,0 +1,21 @@
+{
+  "services": {
+    "play": {
+      "icon": "mdi:music-note"
+    }
+  },
+  "config": {
+    "step": {
+      "user": {
+        "icon": "mdi:microphone-variant"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "icon": "mdi:cog"
+      }
+    }
+  }
+}
