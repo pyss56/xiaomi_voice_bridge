@@ -75,6 +75,10 @@ def is_playlist_or_control(command, cfg=None):
 # Queue state lives in hass.data[DOMAIN]["_queues"]: speaker -> dict
 QUEUE_KEY = "_queues"
 STATUS_POLL_SEC = 2
+# Diagnostics throttle: the watcher polls every STATUS_POLL_SEC, so logging every
+# tick floods home-assistant.log. Log immediately on a status change, otherwise
+# at most once per WATCH_LOG_SEC.
+WATCH_LOG_SEC = 30.0
 # A song is considered finished when ubus position reaches duration - TAIL_SEC,
 # or when position wraps back to ~0 (the speaker looping the single stream).
 TAIL_SEC = 3.0
@@ -380,8 +384,13 @@ async def _watch_queue(hass, speaker, generation):
             status = st.get("status", -1)
             last_pos = queue.get("_last_pos", 0.0)
             queue["_last_pos"] = pos
-            _LOGGER.debug("xiaomi_voice_bridge playlist watch %s gen=%s status=%s pos=%.1f dur=%.1f last=%.1f",
-                          speaker, generation, status, pos, dur, last_pos)
+            prev_status = queue.get("_last_status")
+            queue["_last_status"] = status
+            log_ts = time.time()
+            if status != prev_status or log_ts - queue.get("_last_log_ts", 0.0) >= WATCH_LOG_SEC:
+                queue["_last_log_ts"] = log_ts
+                _LOGGER.debug("xiaomi_voice_bridge playlist watch %s gen=%s status=%s pos=%.1f dur=%.1f last=%.1f",
+                              speaker, generation, status, pos, dur, last_pos)
             # Song finished when: position near end, OR position wrapped back
             # to ~0 (speaker looped the stream), OR status idle with duration.
             wrapped = last_pos > 10 and pos < last_pos - 10
