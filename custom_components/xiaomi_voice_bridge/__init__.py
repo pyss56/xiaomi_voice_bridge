@@ -51,6 +51,9 @@ DEFAULT_AUDIO_ID = "1732418460076477549"
 MINA_BASE = "https://api2.mina.mi.com"
 USER_AGENT = "MICO/AndroidApp/@SHIP.TO.2A2FE0D7@/2.4.40"
 POLL_INTERVAL_SEC = 2
+# How many recent conversation records to pull per poll. Must comfortably cover
+# everything said between two polls, otherwise commands get skipped entirely.
+CONV_LIMIT = 8
 PLAY_DEDUP_SEC = 90
 
 
@@ -284,11 +287,17 @@ async def _probe_mico_exchange(session, hass):
 
 
 async def _fetch_latest_conv(session, cloud, hardware, device_id):
-    """Fetch the most recent Xiaoai conversation record via xiaomiio creds (fast path)."""
+    """Fetch the most recent Xiaoai conversation records via xiaomiio creds (fast path).
+
+    Returns a list of {"query", "time", "requestId"} sorted oldest -> newest, so a
+    caller can consume every record it has not seen yet instead of only the newest
+    one. The API returns records newest first; `timestamp` is an upper bound, so
+    passing the current time plus a generous `limit` is the only way to get them.
+    """
     now = int(time.time() * 1000)
     url = (
         "https://userprofile.mina.mi.com/device_profile/v2/conversation"
-        f"?source=dialogu&hardware={hardware}&timestamp={now}&limit=2"
+        f"?source=dialogu&hardware={hardware}&timestamp={now}&limit={CONV_LIMIT}"
     )
     async with session.get(url, headers={
         "User-Agent": USER_AGENT,
@@ -302,10 +311,15 @@ async def _fetch_latest_conv(session, cloud, hardware, device_id):
     if isinstance(dat, str):
         dat = json.loads(dat)
     recs = dat.get("records") or []
-    if not recs:
-        return None
-    top = recs[0]
-    return {"query": top.get("query"), "time": top.get("time")}
+    out = []
+    for top in recs:
+        rec_time = top.get("time")
+        query = (top.get("query") or "").strip()
+        if not rec_time or not query:
+            continue
+        out.append({"query": query, "time": rec_time, "requestId": top.get("requestId")})
+    out.sort(key=lambda rec: int(rec["time"]))
+    return out
 
 
 async def _conversation_poller(hass):
@@ -341,45 +355,50 @@ async def _conversation_poller(hass):
                     ent = ents.get(speaker)
                     dev = getattr(ent, "xiaoai_device", None) or {}
                     hardware = dev.get("hardware", "") if isinstance(dev, dict) else ""
-                    rec = await _fetch_latest_conv(session, cloud, hardware, device_id)
-                    if not rec:
-                        continue
-                    t = rec.get("time")
-                    q = (rec.get("query") or "").strip()
-                    if not t or not q:
+                    recs = await _fetch_latest_conv(session, cloud, hardware, device_id)
+                    if not recs:
                         continue
                     last = seen.get(device_id)
                     if last is None:
-                        seen[device_id] = t  # baseline on startup: don't replay old commands
-                        _LOGGER.info("xiaomi_voice_bridge poll baseline: %s device=%s t=%s q=%r",
-                                     speaker, device_id, t, q)
+                        # Baseline on startup: remember the newest record, never replay history.
+                        newest = recs[-1]
+                        seen[device_id] = newest["time"]
+                        _LOGGER.info(
+                            "xiaomi_voice_bridge poll baseline: %s device=%s n=%d t=%s q=%r",
+                            speaker, device_id, len(recs), newest["time"], newest["query"])
                         await _save_state(hass)
                         continue
-                    try:
-                        if int(t) <= int(last):
-                            continue
-                    except (ValueError, TypeError):
-                        continue
-                    seen[device_id] = t
-                    await _save_state(hass)
                     m = re.match(r"media_player\.(xiaomi_.+)_play_control$", speaker)
                     trigger = ("sensor." + m.group(1) + "_conversation") if m else ""
-                    _LOGGER.info("xiaomi_voice_bridge poll: new cmd %r from %s (t=%s)", q, speaker, t)
-                    # Publish every utterance as a shared event so other automations
-                    # (A/C, lights, ...) can consume the same real-time source.
-                    # Contract: command / speaker / device_id / timestamp.
-                    hass.bus.async_fire("xiaomi_voice_command", {
-                        "command": q,
-                        "speaker": speaker,
-                        "device_id": device_id,
-                        "timestamp": t,
-                    })
-                    # Keep point-song handling local to this plugin.
-                    await hass.services.async_call(
-                        DOMAIN, "play",
-                        {"command": q, "trigger_entity": trigger, "speaker_override": speaker},
-                        blocking=False,
-                    )
+                    # Consume oldest -> newest so nothing between two polls is skipped.
+                    for rec in recs:
+                        t = rec["time"]
+                        q = rec["query"]
+                        try:
+                            if int(t) <= int(last):
+                                continue
+                        except (ValueError, TypeError):
+                            continue
+                        last = t
+                        seen[device_id] = t
+                        await _save_state(hass)
+                        _LOGGER.info("xiaomi_voice_bridge poll: new cmd %r from %s (t=%s req=%s)",
+                                     q, speaker, t, rec.get("requestId"))
+                        # Publish every utterance as a shared event so other automations
+                        # (A/C, lights, ...) can consume the same real-time source.
+                        # Contract: command / speaker / device_id / timestamp.
+                        hass.bus.async_fire("xiaomi_voice_command", {
+                            "command": q,
+                            "speaker": speaker,
+                            "device_id": device_id,
+                            "timestamp": t,
+                        })
+                        # Keep point-song handling local to this plugin.
+                        await hass.services.async_call(
+                            DOMAIN, "play",
+                            {"command": q, "trigger_entity": trigger, "speaker_override": speaker},
+                            blocking=False,
+                        )
                 except asyncio.CancelledError:
                     raise
                 except Exception as err:
