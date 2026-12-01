@@ -18,7 +18,7 @@ import string
 import time
 import urllib.parse
 
-from aiohttp import web
+from aiohttp import ClientTimeout, web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import ServiceCall
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -62,13 +62,54 @@ def _tts_wait_seconds(text, cfg=None):
     return max(1.2, n * char_sec + tail)
 
 
-def _lx_stream_url(song_id, cfg):
+def _lx_stream_url(song_id, cfg, raw=False):
+    """Build the lxserver /rest/stream URL.
+
+    raw=True asks for the untouched original stream (no format/maxBitRate), which
+    is what we fall back to when lxserver's mp3 transcode yields an empty body.
+    """
     bitrate = int(cfg.get("stream_bitrate", 128) or 128)
-    return cfg["base_url"].rstrip("/") + "/stream?" + urllib.parse.urlencode({
+    params = {
         "u": cfg["user"], "t": _lx_token(cfg), "s": cfg["salt"],
         "v": "1.16.1", "c": "ha", "id": song_id,
-        "format": "mp3", "maxBitRate": str(bitrate),
-    })
+    }
+    if not raw:
+        params["format"] = "mp3"
+        params["maxBitRate"] = str(bitrate)
+    return cfg["base_url"].rstrip("/") + "/stream?" + urllib.parse.urlencode(params)
+
+
+def _sniff_audio_ct(data, fallback="audio/mpeg"):
+    """Guess the audio MIME type from the first bytes of the stream."""
+    head = (data or b"")[:12]
+    if head[:4] == b"fLaC":
+        return "audio/flac"
+    if head[:3] == b"ID3" or head[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"\xff\xfa"):
+        return "audio/mpeg"
+    if head[:4] == b"OggS":
+        return "audio/ogg"
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "audio/wav"
+    return fallback
+
+
+async def _upstream_has_data(hass, url, timeout=1.8):
+    """True when the upstream stream returns bytes fast enough to be playable.
+
+    lxserver can answer HTTP 200 with an empty body when its mp3 transcode fails
+    (e.g. FLAC-only online sources), which makes the speaker report a network
+    error. A short read probe lets us fall back to the original stream instead.
+    """
+    session = async_get_clientsession(hass)
+    try:
+        async with session.get(url, timeout=ClientTimeout(total=timeout)) as resp:
+            if resp.status not in (200, 206):
+                return False
+            async for chunk in resp.content.iter_chunked(4096):
+                return bool(chunk)
+    except Exception:
+        return False
+    return False
 
 
 async def _post_mina(session, path, body, cloud):
@@ -214,7 +255,9 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
     async def get(self, request, song_id):
         cfg = _get_config(self.hass)
         session = async_get_clientsession(self.hass)
-        upstream = _lx_stream_url(song_id, cfg)
+        # fmt=raw -> untouched original stream (used when mp3 transcode is broken).
+        raw = request.query.get("fmt") == "raw"
+        upstream = _lx_stream_url(song_id, cfg, raw=raw)
         # Range passthrough: some speakers probe with Range; force transcode bitrate works with ranges
         headers = {}
         rng = request.headers.get("Range")
@@ -230,8 +273,23 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
             resp.release()
             return web.Response(status=502, text="upstream status")
         ct = resp.headers.get("Content-Type", "")
+        # Peek at the first chunk so the declared type matches the real payload
+        # (lxserver returns application/octet-stream for untouched FLAC sources).
+        first = b""
+        try:
+            first = await resp.content.readany()
+        except Exception as err:
+            _LOGGER.error("xiaomi_voice_bridge stream view: upstream read error %s", err)
+            resp.release()
+            return web.Response(status=502, text="upstream empty")
+        if not first:
+            _LOGGER.error("xiaomi_voice_bridge stream view: empty upstream body for %s", song_id)
+            resp.release()
+            return web.Response(status=502, text="upstream empty")
+        if not ct.startswith("audio/"):
+            ct = _sniff_audio_ct(first, "audio/mpeg")
         out = web.StreamResponse(status=resp.status, headers={
-            "Content-Type": ct if ct.startswith("audio/") else "audio/mpeg",
+            "Content-Type": ct,
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-store",
         })
@@ -239,6 +297,8 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
             out.headers["Content-Range"] = resp.headers["Content-Range"]
         try:
             await out.prepare(request)
+            if first:
+                await out.write(first)
             async for chunk in resp.content.iter_chunked(65536):
                 await out.write(chunk)
             await out.write_eof()
@@ -321,6 +381,11 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
         return False
     local_host = str(cfg.get("local_host") or "http://127.0.0.1:8123").rstrip("/")
     local_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
+    # Probe the mp3 transcode first: lxserver answers 200 with an empty body for
+    # FLAC-only online sources, so fall back to relaying the original stream.
+    if not await _upstream_has_data(hass, _lx_stream_url(song_id, cfg)):
+        local_url += "?fmt=raw"
+        _LOGGER.info("xiaomi_voice_bridge: mp3 transcode empty for %s, using original stream", song_id)
     _LOGGER.info("xiaomi_voice_bridge: stream URL %s", local_url)
 
     async def _announce():

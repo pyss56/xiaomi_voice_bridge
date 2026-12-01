@@ -57,7 +57,7 @@ CONV_LIMIT = 8
 PLAY_DEDUP_SEC = 90
 
 
-STORAGE_KEY = "lx_voice_state"
+STORAGE_KEY = "xiaomi_voice_bridge_state"
 STORAGE_VERSION = 1
 
 
