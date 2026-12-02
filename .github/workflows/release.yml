@@ -48,6 +48,22 @@ jobs:
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Warn about code changes without a version bump
+        if: steps.exists.outputs.found == 'true'
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          SHA: ${{ github.sha }}
+        run: |
+          TAG_SHA=$(git rev-list -n1 "refs/tags/$VERSION" || true)
+          if [ -z "$TAG_SHA" ]; then
+            echo "::warning::找不到 tag $VERSION，无法判断是否漏发版"
+            exit 0
+          fi
+          if [ "$TAG_SHA" != "$SHA" ] && ! git diff --quiet "$TAG_SHA" "$SHA" -- custom_components; then
+            echo "::warning::custom_components 有变更，但版本仍是 $VERSION（该版本已发过 Release），不会产生新 Release，HA 不会提示更新。请 bump manifest.json 的 version。"
+            git --no-pager diff --stat "$TAG_SHA" "$SHA" -- custom_components
+          fi
+
       - name: Create GitHub release
         if: steps.exists.outputs.found == 'false'
         env:

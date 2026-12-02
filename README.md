@@ -41,6 +41,30 @@ rm -rf <HA_CONFIG>/custom_components/xiaomi_voice_bridge/__pycache__
 
 Real credentials always stay in HA local `.storage`, never in this repo.
 
+## Release
+
+Marketplace installs are version based: a new commit alone does not show up as an update, a
+GitHub **Release whose tag equals `manifest.json`'s `version`** does.
+
+`.github/workflows/release.yml` creates that release automatically when `main` is pushed with
+a version that has no release yet, and warns when `custom_components/**` changed without a
+version bump.
+
+Preferred way to publish, from the repository root:
+
+```sh
+node scripts/release.mjs                    # 1.1.3 -> 1.1.4, commit, push, wait for the release
+node scripts/release.mjs --minor            # 1.2.0
+node scripts/release.mjs --set 2.0.0 --notes "describe the change"
+node scripts/release.mjs --dry-run          # checks only
+```
+
+The script verifies the release really exists (draft or pre-release counts as failure) before
+it reports success. Optionally `--ha` refreshes the Home Assistant Marketplace entry and
+prints the resulting version state; `--ha --install` also installs it (restart HA afterwards).
+`--ha` needs `HA_URL` plus `HA_TOKEN` or `HA_TOKEN_FILE`, and no address or token is stored
+in this repository.
+
 ## Event consumers
 
 ```yaml
