@@ -1,0 +1,62 @@
+name: Release on version bump
+
+# 推送到 main 时读集成 manifest.json 的 version，若该版本还没有 Release 就自动创建。
+# Home Assistant Marketplace 在仓库有 Release 后按语义化版本比较，所以必须有 Release 才会提示更新。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read integration version
+        id: ver
+        run: |
+          V=$(jq -r '.version // empty' custom_components/xiaomi_voice_bridge/manifest.json)
+          if [ -z "$V" ]; then
+            echo "::error::custom_components/xiaomi_voice_bridge/manifest.json 缺少 version"
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "集成版本：$V"
+
+      - name: Check whether the release already exists
+        id: exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::版本 $VERSION 已有 Release，跳过创建"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub release
+        if: steps.exists.outputs.found == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            --title "Xiaomi Voice Bridge $VERSION" \
+            --target "$GITHUB_SHA" \
+            --generate-notes \
+            --latest
+          echo "::notice::已创建 Release $VERSION"
