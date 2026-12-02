@@ -54,3 +54,32 @@ triggers:
 ## Configuration
 
 Configure Subsonic base URL / credentials / speakers / local_host (HA LAN base URL, e.g. http://127.0.0.1:8123) in the integration options UI. Real credentials stay in HA local .storage, never in this repo.
+
+## Changelog
+
+### 2026-12-02
+
+Symptom: point-song occasionally played nothing; HA log showed
+`stream view: empty upstream body` and `upstream error ... [Connection reset by peer]`.
+
+Root cause (two independent faults):
+
+1. The upstream handed a third-party CDN direct link over as a 302. The HA host could
+   not reach that CDN hop (TLS reset), so the relay had nothing to forward.
+2. lxserver sends `200` before ffmpeg produces data, so a failed transcode surfaced as
+   "200 + 0 bytes". The probe treated that as usable and fell back to the original
+   stream, which is normally FLAC (20MB+) and unplayable on the speaker.
+
+Changes:
+
+- probe timeout `1.8s -> 5.0s` (cold transcode first byte measured 0.26-1.23s);
+- removed the automatic fall back to the untouched original stream;
+- fallback is now a single retry with the same mp3 request (failures are usually transient);
+- `?fmt=raw` is kept for manual debugging only; `?fmt=<kbps>` added for ad-hoc bitrate override;
+- bitrate is never lowered as a fallback: measured TTFB rises to 7-10s below 128k.
+
+The client always declares `format=mp3` plus `maxBitRate`, so transcoding stays a
+server-side responsibility (verified: mp3/128 -> 128kbps, raw -> FLAC, same duration).
+
+When the server side cannot serve the request, prefer letting the relay report the error
+over silently degrading to a format the speaker cannot decode.

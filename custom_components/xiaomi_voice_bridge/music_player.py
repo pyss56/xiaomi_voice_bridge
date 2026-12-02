@@ -62,20 +62,21 @@ def _tts_wait_seconds(text, cfg=None):
     return max(1.2, n * char_sec + tail)
 
 
-def _lx_stream_url(song_id, cfg, raw=False):
+def _lx_stream_url(song_id, cfg, raw=False, bitrate=None):
     """Build the lxserver /rest/stream URL.
 
-    raw=True asks for the untouched original stream (no format/maxBitRate), which
-    is what we fall back to when lxserver's mp3 transcode yields an empty body.
+    The client always declares a format and a bitrate so lxserver transcodes:
+    a FLAC original (20MB+) is not playable on the speaker. raw=True exists for
+    manual debugging only and is never used as an automatic fallback.
     """
-    bitrate = int(cfg.get("stream_bitrate", 128) or 128)
+    br = int(bitrate or cfg.get("stream_bitrate", 128) or 128)
     params = {
         "u": cfg["user"], "t": _lx_token(cfg), "s": cfg["salt"],
         "v": "1.16.1", "c": "ha", "id": song_id,
     }
     if not raw:
         params["format"] = "mp3"
-        params["maxBitRate"] = str(bitrate)
+        params["maxBitRate"] = str(br)
     return cfg["base_url"].rstrip("/") + "/stream?" + urllib.parse.urlencode(params)
 
 
@@ -93,7 +94,7 @@ def _sniff_audio_ct(data, fallback="audio/mpeg"):
     return fallback
 
 
-async def _upstream_has_data(hass, url, timeout=1.8):
+async def _upstream_has_data(hass, url, timeout=5.0):
     """True when the upstream stream returns bytes fast enough to be playable.
 
     lxserver can answer HTTP 200 with an empty body when its mp3 transcode fails
@@ -255,9 +256,12 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
     async def get(self, request, song_id):
         cfg = _get_config(self.hass)
         session = async_get_clientsession(self.hass)
-        # fmt=raw -> untouched original stream (used when mp3 transcode is broken).
-        raw = request.query.get("fmt") == "raw"
-        upstream = _lx_stream_url(song_id, cfg, raw=raw)
+        # fmt=raw -> untouched original stream (manual debugging only);
+        # fmt=<kbps> -> lower-bitrate mp3 (safe fallback, still mp3).
+        fmt = (request.query.get("fmt") or "").strip().lower()
+        raw = fmt == "raw"
+        bitrate = int(fmt) if (fmt.isdigit() and not raw) else None
+        upstream = _lx_stream_url(song_id, cfg, raw=raw, bitrate=bitrate)
         # Range passthrough: some speakers probe with Range; force transcode bitrate works with ranges
         headers = {}
         rng = request.headers.get("Range")
@@ -380,12 +384,18 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
         _LOGGER.warning("xiaomi_voice_bridge push_song: empty song id")
         return False
     local_host = str(cfg.get("local_host") or "http://127.0.0.1:8123").rstrip("/")
-    local_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
-    # Probe the mp3 transcode first: lxserver answers 200 with an empty body for
-    # FLAC-only online sources, so fall back to relaying the original stream.
+    base_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
+    local_url = base_url
+    # Probe once (5s) whether lxserver really produced audio. lxserver answers 200
+    # with an empty body when its ffmpeg cannot fetch the source; that is normally
+    # transient, so retry the SAME mp3 request once. Never fall back to the
+    # untouched original (FLAC, 20MB+, unplayable on the speaker), and never lower
+    # the bitrate: measured TTFB jumps from 0.1-0.7s at 128-320k to 7-10s below 128k.
     if not await _upstream_has_data(hass, _lx_stream_url(song_id, cfg)):
-        local_url += "?fmt=raw"
-        _LOGGER.info("xiaomi_voice_bridge: mp3 transcode empty for %s, using original stream", song_id)
+        _LOGGER.info("xiaomi_voice_bridge: mp3 stream empty for %s, retrying once", song_id)
+        await asyncio.sleep(0.6)
+        if not await _upstream_has_data(hass, _lx_stream_url(song_id, cfg)):
+            _LOGGER.warning("xiaomi_voice_bridge: mp3 stream still empty for %s, keeping plain mp3 URL", song_id)
     _LOGGER.info("xiaomi_voice_bridge: stream URL %s", local_url)
 
     async def _announce():
