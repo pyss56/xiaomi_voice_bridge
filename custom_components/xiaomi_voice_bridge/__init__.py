@@ -12,10 +12,15 @@ import logging
 import re
 import time
 import urllib.parse
+from datetime import datetime
 
-from homeassistant.core import HomeAssistant
+import voluptuous as vol
+
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +60,14 @@ POLL_INTERVAL_SEC = 2
 # everything said between two polls, otherwise commands get skipped entirely.
 CONV_LIMIT = 8
 PLAY_DEDUP_SEC = 90
+# Utterances older than this are treated as backlog (spoken while HA was down or
+# restarting) and skipped: replaying them fires a burst of TTS pushes and queue
+# resets minutes after the fact.
+CONV_MAX_AGE_SEC = 20
+# Same utterance arriving twice within this window (poller + xiaomi_miot sensor,
+# or a duplicated cloud record) is handled once. Kept short so "下一首" said twice
+# on purpose still works; per-queue debounce covers the rapid-fire case.
+CMD_DEDUP_SEC = 2.0
 
 
 STORAGE_KEY = "xiaomi_voice_bridge_state"
@@ -379,6 +392,23 @@ async def _conversation_poller(hass):
                                 continue
                         except (ValueError, TypeError):
                             continue
+                        # Backlog guard: a record older than CONV_MAX_AGE_SEC was
+                        # spoken while HA was down/restarting. Advance the cursor
+                        # past it without executing, otherwise a restart replays
+                        # every utterance in one burst.
+                        try:
+                            age_ms = int(time.time() * 1000) - int(t)
+                        except (ValueError, TypeError):
+                            age_ms = 0
+                        if age_ms > CONV_MAX_AGE_SEC * 1000:
+                            last = t
+                            seen[device_id] = t
+                            await _save_state(hass)
+                            _LOGGER.info(
+                                "xiaomi_voice_bridge poll: skip stale cmd %r (%ds old, HA was not listening)",
+                                q, age_ms // 1000,
+                            )
+                            continue
                         last = t
                         seen[device_id] = t
                         await _save_state(hass)
@@ -416,6 +446,32 @@ def _get_config(hass):
     if isinstance(entry_cfg, dict):
         cfg.update({k: v for k, v in entry_cfg.items() if k in DEFAULT_CONFIG and v not in (None, "")})
     return cfg
+
+
+PARSE_TIME_SCHEMA = vol.Schema({
+    vol.Required("text"): cv.string,
+    vol.Optional("now"): cv.string,
+})
+
+
+async def _handle_parse_time(call: ServiceCall) -> dict:
+    """Parse a Chinese time phrase into an absolute local datetime.
+
+    Pure parsing only: this service never touches devices or helpers, so an
+    automation can validate the result before writing anything. `now` is for
+    tests; production calls leave it out and get HA's local time.
+    """
+    from .appliance_time import parse
+
+    now = None
+    raw_now = call.data.get("now")
+    if raw_now:
+        try:
+            now = datetime.fromisoformat(raw_now.replace(" ", "T"))
+        except ValueError:
+            now = None
+    now = (now or dt_util.now()).replace(tzinfo=None)
+    return parse(call.data["text"], now)
 
 
 def _as_list(value):
@@ -485,6 +541,13 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     # `from . import ...` cannot create a circular import.
     from . import music_player
     await music_player.async_setup(hass)
+    # Appliance scheduling helper: Chinese time phrase -> absolute datetime.
+    if not hass.services.has_service(DOMAIN, "parse_time"):
+        hass.services.async_register(
+            DOMAIN, "parse_time", _handle_parse_time,
+            schema=PARSE_TIME_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
     # Start the lightweight conversation poller once per HA run.
     # Use a background task so HA's bootstrap does not wait on this long-lived loop.
     if not hass.data[DOMAIN].get("_poll_task"):

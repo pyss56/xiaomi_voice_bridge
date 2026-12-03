@@ -8,9 +8,10 @@ Home Assistant custom integration that:
 
 ## Layout
 
-- `__init__.py` — conversation poller, de-dup state, `xiaomi_voice_command` event, config lifecycle.
+- `__init__.py` — conversation poller, de-dup state, `xiaomi_voice_command` event, config lifecycle, `parse_time` service.
 - `music_player.py` — `xiaomi_voice_bridge.play` service, TTS / audioID lookup, the LAN MP3 stream view, ubus stop, and voice-command dispatch.
 - `playlist_player.py` — Subsonic playlist discovery, per-speaker queue, ubus playback-status polling with auto-advance, and playlist voice controls.
+- `appliance_time.py` — pure Chinese time-phrase parser used by `parse_time` (stdlib only, unit-testable).
 
 ## Voice commands
 
@@ -79,31 +80,29 @@ triggers:
 
 Configure Subsonic base URL / credentials / speakers / local_host (HA LAN base URL, e.g. http://127.0.0.1:8123) in the integration options UI. Real credentials stay in HA local .storage, never in this repo.
 
+## Services
+
+- `xiaomi_voice_bridge.play` — music dispatch used by the poller internally.
+- `xiaomi_voice_bridge.parse_time` — response-only, side-effect free: parse a
+  Chinese time phrase into an absolute local datetime.
+
+```yaml
+- action: xiaomi_voice_bridge.parse_time
+  data:
+    text: "明天早上六点半"
+  response_variable: parsed
+# parsed: {ok: true, datetime: "2026-12-04 06:30:00", label: "明天 06:30", past: false}
+```
+
+Dates: 今天 / 今晚 / 明天 / 明早 / 后天 / 大后天 / 周X / 下周X. Times: `6:30`,
+`6点半`, `18点30`, `下午3点`, `晚上8点`, `中午1点`. Relative: `半小时后`,
+`2小时后`, `10分钟后`.
+
+Failures return `{"ok": false, "reason": ...}` with `no_time`, `too_far`
+(longer than 7 days) or `unsupported_date` (e.g. `12月5日`). A time that already
+passed today returns `past: true` rather than silently rolling to tomorrow.
+
 ## Changelog
 
-### 2026-12-02
+See [CHANGELOG.md](CHANGELOG.md).
 
-Symptom: point-song occasionally played nothing; HA log showed
-`stream view: empty upstream body` and `upstream error ... [Connection reset by peer]`.
-
-Root cause (two independent faults):
-
-1. The upstream handed a third-party CDN direct link over as a 302. The HA host could
-   not reach that CDN hop (TLS reset), so the relay had nothing to forward.
-2. lxserver sends `200` before ffmpeg produces data, so a failed transcode surfaced as
-   "200 + 0 bytes". The probe treated that as usable and fell back to the original
-   stream, which is normally FLAC (20MB+) and unplayable on the speaker.
-
-Changes:
-
-- probe timeout `1.8s -> 5.0s` (cold transcode first byte measured 0.26-1.23s);
-- removed the automatic fall back to the untouched original stream;
-- fallback is now a single retry with the same mp3 request (failures are usually transient);
-- `?fmt=raw` is kept for manual debugging only; `?fmt=<kbps>` added for ad-hoc bitrate override;
-- bitrate is never lowered as a fallback: measured TTFB rises to 7-10s below 128k.
-
-The client always declares `format=mp3` plus `maxBitRate`, so transcoding stays a
-server-side responsibility (verified: mp3/128 -> 128kbps, raw -> FLAC, same duration).
-
-When the server side cannot serve the request, prefer letting the relay report the error
-over silently degrading to a format the speaker cannot decode.

@@ -24,6 +24,7 @@ from .music_player import (
     _tts,
     _tts_wait_seconds,
     _ubus_play_operation,
+    prefetch_song,
     push_song,
 )
 
@@ -75,6 +76,9 @@ def is_playlist_or_control(command, cfg=None):
 # Queue state lives in hass.data[DOMAIN]["_queues"]: speaker -> dict
 QUEUE_KEY = "_queues"
 STATUS_POLL_SEC = 2
+# The watcher's auto-advance and a near-simultaneous voice "next" both call
+# _advance. Ignore the second one so a finished song cannot push two tracks.
+ADVANCE_DEBOUNCE_SEC = 1.0
 # Diagnostics throttle: the watcher polls every STATUS_POLL_SEC, so logging every
 # tick floods home-assistant.log. Log immediately on a status change, otherwise
 # at most once per WATCH_LOG_SEC.
@@ -281,6 +285,20 @@ def _current_song(queue):
     return queue["songs"][order[idx]]
 
 
+def _next_song(queue):
+    order = queue.get("order") or []
+    if not order:
+        return None
+    idx = queue.get("pos", 0) + 1
+    if idx >= len(order):
+        if not queue.get("repeat"):
+            return None
+        idx = 0
+    if idx < 0 or idx >= len(order):
+        return None
+    return queue["songs"][order[idx]]
+
+
 async def _ubus_play_status(session, cloud, device_id):
     """Poll player_get_play_status; return {status, position, duration} in seconds."""
     body = urllib.parse.urlencode({
@@ -318,11 +336,46 @@ async def _ubus_play_status(session, cloud, device_id):
     return {"status": status, "position": position, "duration": duration}
 
 
+def _start_preload(hass, speaker):
+    """Cache the next queue item in the background so a skip starts instantly."""
+    queue = _queues(hass).get(speaker)
+    if not queue:
+        return
+    song = _next_song(queue)
+    if not song:
+        return
+    task = queue.get("_preload_task")
+    if task and not task.done():
+        task.cancel()
+    generation = queue.get("generation", 0)
+
+    async def _run():
+        if _queues(hass).get(speaker) is not queue:
+            return
+        if queue.get("generation") != generation:
+            return
+        await prefetch_song(hass, _get_config(hass), song)
+
+    try:
+        queue["_preload_task"] = hass.async_create_background_task(
+            _run(), "xiaomi_voice_bridge_preload"
+        )
+    except AttributeError:
+        queue["_preload_task"] = hass.async_create_task(_run())
+
+
 async def _advance(hass, speaker, direction):
     """Move queue position by direction (+1/-1) and push that song."""
     queue = _queues(hass).get(speaker)
     if not queue or not queue.get("order"):
         return False
+    now = time.time()
+    if now - queue.get("_last_advance_ts", 0.0) < ADVANCE_DEBOUNCE_SEC:
+        _LOGGER.info(
+            "xiaomi_voice_bridge playlist %s: duplicate advance ignored", speaker
+        )
+        return False
+    queue["_last_advance_ts"] = now
     order = queue["order"]
     new_pos = queue.get("pos", 0) + direction
     if new_pos < 0:
@@ -353,9 +406,33 @@ async def _advance(hass, speaker, direction):
         return False
     session = async_get_clientsession(hass)
     ok = await push_song(hass, session, cfg, cloud, device_id, speaker, song, announce=False)
+    if not ok:
+        # A failed push used to stall the queue silently (no watcher is started,
+        # so nothing ever retries). Retry once, then skip forward so playback
+        # keeps moving instead of appearing dead.
+        _LOGGER.warning(
+            "xiaomi_voice_bridge playlist %s: push failed for %r, retrying once",
+            speaker, song.get("title"),
+        )
+        await asyncio.sleep(1.0)
+        ok = await push_song(hass, session, cfg, cloud, device_id, speaker, song, announce=False)
     if ok:
+        queue["_skip_count"] = 0
         _start_watcher(hass, speaker)
-    return ok
+        _start_preload(hass, speaker)
+        return True
+    skipped = int(queue.get("_skip_count", 0)) + 1
+    queue["_skip_count"] = skipped
+    if skipped <= 3 and len(order) > 1:
+        _LOGGER.warning(
+            "xiaomi_voice_bridge playlist %s: skipping %r after %d failed push(es)",
+            speaker, song.get("title"), skipped,
+        )
+        queue["_last_advance_ts"] = 0.0
+        return await _advance(hass, speaker, direction)
+    queue["_skip_count"] = 0
+    _LOGGER.error("xiaomi_voice_bridge playlist %s: push keeps failing, stopping", speaker)
+    return False
 
 
 async def _watch_queue(hass, speaker, generation):
@@ -467,6 +544,9 @@ async def stop_queue(hass, speaker):
     task = queue.get("task")
     if task and not task.done():
         task.cancel()
+    preload_task = queue.get("_preload_task")
+    if preload_task and not preload_task.done():
+        preload_task.cancel()
     queue["generation"] = queue.get("generation", 0) + 1
     _LOGGER.info("xiaomi_voice_bridge playlist %s: queue stopped/cleared", speaker)
     return True
@@ -513,8 +593,16 @@ async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=F
     session = async_get_clientsession(hass)
     ok = await push_song(hass, session, cfg, cloud, device_id, speaker, songs[order[0]], announce=True,
                          announcement=f"即将播放歌单{name}")
+    if not ok:
+        _LOGGER.warning(
+            "xiaomi_voice_bridge playlist %s: first push failed, retrying once", speaker
+        )
+        await asyncio.sleep(1.0)
+        ok = await push_song(hass, session, cfg, cloud, device_id, speaker, songs[order[0]],
+                             announce=True, announcement=f"即将播放歌单{name}")
     if ok:
         _start_watcher(hass, speaker)
+        _start_preload(hass, speaker)
     return ok
 
 

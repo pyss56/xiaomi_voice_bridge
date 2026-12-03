@@ -12,6 +12,7 @@ cannot create a circular import.
 import asyncio
 import hashlib
 import json
+import os
 import random
 import re
 import string
@@ -25,6 +26,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import (
     _LOGGER,
+    CMD_DEDUP_SEC,
     DOMAIN,
     DEFAULT_AUDIO_ID,
     MINA_BASE,
@@ -94,23 +96,99 @@ def _sniff_audio_ct(data, fallback="audio/mpeg"):
     return fallback
 
 
-async def _upstream_has_data(hass, url, timeout=5.0):
-    """True when the upstream stream returns bytes fast enough to be playable.
+PRELOAD_DIR = "xiaomi_preload"
+PRELOAD_KEEP_SEC = 3600
+PRELOAD_MIN_BYTES = 64 * 1024
+PRELOAD_MAX_BYTES = 40 * 1024 * 1024
+PRELOAD_TIMEOUT_SEC = 150
 
-    lxserver can answer HTTP 200 with an empty body when its mp3 transcode fails
-    (e.g. FLAC-only online sources), which makes the speaker report a network
-    error. A short read probe lets us fall back to the original stream instead.
-    """
-    session = async_get_clientsession(hass)
+
+def _safe_song_id(song_id):
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", str(song_id or ""))[:120]
+
+
+def preload_path(hass, song_id, bitrate=128):
+    name = f"{_safe_song_id(song_id)}_{int(bitrate or 128)}.mp3"
+    return os.path.join(hass.config.path(PRELOAD_DIR), name)
+
+
+def _write_preload(path, data):
+    tmp = path + ".part"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def _clean_preload(hass):
+    folder = hass.config.path(PRELOAD_DIR)
     try:
-        async with session.get(url, timeout=ClientTimeout(total=timeout)) as resp:
+        os.makedirs(folder, exist_ok=True)
+        now = time.time()
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            try:
+                if now - os.path.getmtime(path) > PRELOAD_KEEP_SEC:
+                    os.remove(path)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _looks_like_mp3(data):
+    head = data[:12]
+    return head[:3] == b"ID3" or head[:2] in (
+        b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"\xff\xfa",
+        b"\xff\xe3", b"\xff\xe2",
+    )
+
+
+async def prefetch_song(hass, cfg, song):
+    """Download the whole mp3 to disk so the next queue item starts instantly.
+
+    Only the default mp3/bitrate is cached; failures fall back to the live
+    stream view. The download runs in the background, never in the push path.
+    """
+    song_id = str(song.get("id") or "")
+    if not song_id:
+        return False
+    bitrate = int(cfg.get("stream_bitrate", 128) or 128)
+    path = preload_path(hass, song_id, bitrate)
+    if os.path.isfile(path) and os.path.getsize(path) >= PRELOAD_MIN_BYTES:
+        return True
+    inflight = hass.data.setdefault(DOMAIN, {}).setdefault("_preload_inflight", set())
+    if song_id in inflight:
+        return False
+    inflight.add(song_id)
+    try:
+        await hass.async_add_executor_job(_clean_preload, hass)
+        session = async_get_clientsession(hass)
+        buf = bytearray()
+        async with session.get(
+            _lx_stream_url(song_id, cfg),
+            timeout=ClientTimeout(total=PRELOAD_TIMEOUT_SEC),
+        ) as resp:
             if resp.status not in (200, 206):
                 return False
-            async for chunk in resp.content.iter_chunked(4096):
-                return bool(chunk)
-    except Exception:
+            async for chunk in resp.content.iter_chunked(65536):
+                buf.extend(chunk)
+                if len(buf) >= PRELOAD_MAX_BYTES:
+                    break
+        if len(buf) < PRELOAD_MIN_BYTES or not _looks_like_mp3(bytes(buf[:12])):
+            _LOGGER.info(
+                "xiaomi_voice_bridge: preload skipped %s (%d bytes)", song_id, len(buf)
+            )
+            return False
+        await hass.async_add_executor_job(_write_preload, path, bytes(buf))
+        _LOGGER.info(
+            "xiaomi_voice_bridge: preload ready %s (%d bytes)", song_id, len(buf)
+        )
+        return True
+    except Exception as err:
+        _LOGGER.debug("xiaomi_voice_bridge: preload %s failed: %s", song_id, err)
         return False
-    return False
+    finally:
+        inflight.discard(song_id)
 
 
 async def _post_mina(session, path, body, cloud):
@@ -261,6 +339,15 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
         fmt = (request.query.get("fmt") or "").strip().lower()
         raw = fmt == "raw"
         bitrate = int(fmt) if (fmt.isdigit() and not raw) else None
+        default_bitrate = int(cfg.get("stream_bitrate", 128) or 128)
+        if not raw and (bitrate is None or bitrate == default_bitrate):
+            cached = preload_path(self.hass, song_id, default_bitrate)
+            if os.path.isfile(cached) and os.path.getsize(cached) >= PRELOAD_MIN_BYTES:
+                _LOGGER.info("xiaomi_voice_bridge stream view: preloaded %s", song_id)
+                return web.FileResponse(
+                    cached,
+                    headers={"Content-Type": "audio/mpeg", "Cache-Control": "no-store"},
+                )
         upstream = _lx_stream_url(song_id, cfg, raw=raw, bitrate=bitrate)
         # Range passthrough: some speakers probe with Range; force transcode bitrate works with ranges
         headers = {}
@@ -384,18 +471,9 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
         _LOGGER.warning("xiaomi_voice_bridge push_song: empty song id")
         return False
     local_host = str(cfg.get("local_host") or "http://127.0.0.1:8123").rstrip("/")
-    base_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
-    local_url = base_url
-    # Probe once (5s) whether lxserver really produced audio. lxserver answers 200
-    # with an empty body when its ffmpeg cannot fetch the source; that is normally
-    # transient, so retry the SAME mp3 request once. Never fall back to the
-    # untouched original (FLAC, 20MB+, unplayable on the speaker), and never lower
-    # the bitrate: measured TTFB jumps from 0.1-0.7s at 128-320k to 7-10s below 128k.
-    if not await _upstream_has_data(hass, _lx_stream_url(song_id, cfg)):
-        _LOGGER.info("xiaomi_voice_bridge: mp3 stream empty for %s, retrying once", song_id)
-        await asyncio.sleep(0.6)
-        if not await _upstream_has_data(hass, _lx_stream_url(song_id, cfg)):
-            _LOGGER.warning("xiaomi_voice_bridge: mp3 stream still empty for %s, keeping plain mp3 URL", song_id)
+    local_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
+    # No pre-push probe: it used to wait up to 5s x2 for the first byte, then
+    # still pushed the same URL. The stream view handles empty upstreams instead.
     _LOGGER.info("xiaomi_voice_bridge: stream URL %s", local_url)
 
     async def _announce():
@@ -473,6 +551,23 @@ async def async_setup(hass):
         data = event.data or {}
         command = data.get("command")
         speaker = data.get("speaker")
+        if not command:
+            return
+        # De-dup the same utterance delivered twice (poller + xiaomi_miot sensor).
+        # Only the point-song service had this guard, so a doubly-delivered
+        # "下一首" advanced the queue twice.
+        recent_cmds = hass.data.setdefault(DOMAIN, {}).setdefault("_cmd_recent", {})
+        dedup_key = f"{data.get('device_id') or speaker}|{command}"
+        now_wall = time.time()
+        if now_wall - float(recent_cmds.get(dedup_key) or 0) < CMD_DEDUP_SEC:
+            _LOGGER.debug("xiaomi_voice_bridge: skip duplicate utterance %r", command)
+            return
+        recent_cmds[dedup_key] = now_wall
+        if len(recent_cmds) > 200:
+            cutoff = now_wall - 120
+            for k, ts in list(recent_cmds.items()):
+                if ts < cutoff:
+                    recent_cmds.pop(k, None)
         # Stop always wins: clear any active queue and halt playback.
         stopped = await async_handle_stop_command(hass, command, speaker)
         if stopped:
