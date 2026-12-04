@@ -106,3 +106,7 @@ passed today returns `past: true` rather than silently rolling to tomorrow.
 
 See [CHANGELOG.md](CHANGELOG.md).
 
+## Acknowledgements
+
+- The overall architecture and voice-command dispatch flow draws heavy inspiration from [songloft-org/songloft](https://github.com/songloft-org/songloft). Many thanks to the project for demonstrating how to bridge Xiaomi speaker events and HA automations cleanly.
+
