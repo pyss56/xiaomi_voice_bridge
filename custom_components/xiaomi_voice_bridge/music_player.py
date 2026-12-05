@@ -60,8 +60,9 @@ def _tts_wait_seconds(text, cfg=None):
     cfg = cfg or {}
     char_sec = float(cfg.get("tts_char_sec", 0.20))
     tail = float(cfg.get("tts_tail_sec", 0.4))
+    start = float(cfg.get("tts_start_sec", 0.8))
     n = len(re.sub(r"[\s，。！？、,.]", "", text or ""))
-    return max(1.2, n * char_sec + tail)
+    return max(1.6, n * char_sec + tail + start)
 
 
 def _lx_stream_url(song_id, cfg, raw=False, bitrate=None):
@@ -117,6 +118,36 @@ def _write_preload(path, data):
     with open(tmp, "wb") as f:
         f.write(data)
     os.replace(tmp, path)
+
+
+def _open_part(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return open(path, "wb")
+
+
+def _commit_part(part, target):
+    """Atomically promote a fully relayed stream to the preload cache."""
+    try:
+        size = os.path.getsize(part)
+        if size < PRELOAD_MIN_BYTES or size > PRELOAD_MAX_BYTES:
+            os.remove(part)
+            return False
+        with open(part, "rb") as f:
+            head = f.read(12)
+        if not _looks_like_mp3(head):
+            os.remove(part)
+            return False
+        os.replace(part, target)
+        return True
+    except OSError:
+        return False
+
+
+def _drop_part(part):
+    try:
+        os.remove(part)
+    except OSError:
+        pass
 
 
 def _clean_preload(hass):
@@ -206,6 +237,54 @@ async def _post_mina(session, path, body, cloud):
         return await resp.text()
 
 
+# --- ubus serialisation (songloft's ubusQueues) ---------------------------
+# Every ubus call aimed at one speaker must finish before the next one starts:
+# TTS, music push and pause share a single device-side player. Firing them
+# concurrently (gather) let a push land while the announcement was still
+# being rendered, so the two cut each other off.
+_UBUS_LOCKS = {}
+
+
+def _device_lock(device_id):
+    lock = _UBUS_LOCKS.get(device_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _UBUS_LOCKS[device_id] = lock
+    return lock
+
+
+async def _ubus(session, cloud, device_id, method, path, message):
+    """Serialised ubus call. Returns the parsed response dict, or None."""
+    body = urllib.parse.urlencode({
+        "deviceId": device_id,
+        "method": method,
+        "path": path,
+        "message": json.dumps(message, ensure_ascii=False),
+        "requestId": _rid(),
+    })
+    async with _device_lock(device_id):
+        try:
+            text = await _post_mina(session, "/remote/ubus", body, cloud)
+            return json.loads(text)
+        except Exception as err:
+            _LOGGER.warning(
+                "xiaomi_voice_bridge: ubus %s/%s failed: %s", path, method, err
+            )
+            return None
+
+
+def _dev_ok(rdt):
+    """songloft's isDeviceResultOK: only data.code != 0 counts as a failure.
+
+    The outer envelope is the cloud proxy's own code; the device verdict lives
+    in data.code. Requiring both to be 0 used to report failures for calls the
+    speaker had actually accepted.
+    """
+    if not isinstance(rdt, dict):
+        return False
+    return (rdt.get("data") or {}).get("code", 0) == 0
+
+
 async def _probe_conversation_api(session, cloud, ent, device_id):
     """Compare conversation API with/without source=dialogu (diagnostic only)."""
     dev = getattr(ent, "xiaoai_device", None) or {}
@@ -261,30 +340,48 @@ async def _probe_tts_combos(session, cloud, device_id):
     return results
 
 
-async def _tts(session, cloud, device_id, text):
-    """Speak a hint via Xiaomi TTS (songloft-equivalent, mibrain first)."""
-    body = urllib.parse.urlencode({"deviceId": device_id, "method": "text_to_speech",
-        "path": "mibrain", "message": json.dumps({"text": text}, ensure_ascii=False),
-        "requestId": _rid()})
-    try:
-        rdt = json.loads(await _post_mina(session, "/remote/ubus", body, cloud))
-        ok = (rdt.get("data") or {}).get("code") == 0
-        if ok:
-            _LOGGER.info("xiaomi_voice_bridge: tts '%s' -> ok resp=%s", text, json.dumps(rdt, ensure_ascii=False)[:200])
+async def _tts(hass, session, cloud, device_id, speaker, text):
+    """Speak a hint via Xiaomi TTS, three tiers like songloft's textToSpeech().
+
+    1. xiaomi_miot.intelligent_speaker — the native Xiaoai speech channel, the
+       equivalent of songloft's MiIO command path (we have no service token of
+       our own, but the miot integration already does). This is the only tier
+       that actually renders speech on X6A.
+    2. mediaplayer/player_play_tts — songloft's third tier.
+    3. mibrain/text_to_speech.
+
+    Tiers 2 and 3 answer data.code=0 ("simple proxy") while staying silent on
+    this firmware, so they only remain as a last resort.
+    """
+    if hass is not None and speaker:
+        try:
+            await asyncio.wait_for(
+                hass.services.async_call(
+                    "xiaomi_miot", "intelligent_speaker",
+                    {"entity_id": speaker, "text": text,
+                     "execute": False, "silent": False},
+                    blocking=True,
+                ),
+                timeout=6,
+            )
+            _LOGGER.info("xiaomi_voice_bridge: tts:xiaomi_miot ok %r", text)
             return 0
-    except Exception as err:
-        _LOGGER.warning("xiaomi_voice_bridge tts mibrain failed: %s", err)
-    # fallback: player_play_tts / mediaplayer
-    body = urllib.parse.urlencode({"deviceId": device_id, "method": "player_play_tts",
-        "path": "mediaplayer", "message": json.dumps({"text": text}, ensure_ascii=False),
-        "requestId": _rid()})
-    try:
-        rdt = json.loads(await _post_mina(session, "/remote/ubus", body, cloud))
-        _LOGGER.info("xiaomi_voice_bridge: tts(fallback) '%s' -> code=%s", text, rdt.get("code"))
-        return rdt.get("code")
-    except Exception as err:
-        _LOGGER.warning("xiaomi_voice_bridge tts fallback failed: %s", err)
-        return None
+        except Exception as err:
+            _LOGGER.warning("xiaomi_voice_bridge: tts:xiaomi_miot failed %r: %s", text, err)
+    for path, method, tag in (
+        ("mediaplayer", "player_play_tts", "tts:mediaplayer"),
+        ("mibrain", "text_to_speech", "tts:mibrain"),
+    ):
+        rdt = await _ubus(session, cloud, device_id, method, path, {"text": text})
+        if _dev_ok(rdt):
+            _LOGGER.info("xiaomi_voice_bridge: %s ok %r", tag, text)
+            return 0
+        _LOGGER.warning(
+            "xiaomi_voice_bridge: %s failed %r resp=%s", tag, text,
+            json.dumps(rdt, ensure_ascii=False)[:160] if rdt else None,
+        )
+    _LOGGER.error("xiaomi_voice_bridge: tts failed on all endpoints %r", text)
+    return None
 
 
 async def _search_audio_id(session, cloud, title, artist):
@@ -340,6 +437,7 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
         raw = fmt == "raw"
         bitrate = int(fmt) if (fmt.isdigit() and not raw) else None
         default_bitrate = int(cfg.get("stream_bitrate", 128) or 128)
+        cache_target = None
         if not raw and (bitrate is None or bitrate == default_bitrate):
             cached = preload_path(self.hass, song_id, default_bitrate)
             if os.path.isfile(cached) and os.path.getsize(cached) >= PRELOAD_MIN_BYTES:
@@ -348,6 +446,7 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
                     cached,
                     headers={"Content-Type": "audio/mpeg", "Cache-Control": "no-store"},
                 )
+            cache_target = cached
         upstream = _lx_stream_url(song_id, cfg, raw=raw, bitrate=bitrate)
         # Range passthrough: some speakers probe with Range; force transcode bitrate works with ranges
         headers = {}
@@ -386,18 +485,80 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
         })
         if "Content-Range" in resp.headers:
             out.headers["Content-Range"] = resp.headers["Content-Range"]
+        # 边播边缓存：把已经转发给音箱的字节顺手写进预载缓存，播放速度完全不受下载进度影响，
+        # 只有整首收完且 mp3 头合法才原子提交（.part -> 正式文件名），断流/中途停止则丢弃。
+        tee = None
+        tee_path = None
+        inflight_key = None
+        if cache_target and resp.status == 200 and not rng:
+            inflight = self.hass.data.setdefault(DOMAIN, {}).setdefault("_tee_inflight", set())
+            inflight_key = f"{song_id}_{default_bitrate}"
+            if inflight_key not in inflight:
+                inflight.add(inflight_key)
+                tee_path = cache_target + ".part"
+                try:
+                    tee = await self.hass.async_add_executor_job(_open_part, tee_path)
+                except OSError as err:
+                    _LOGGER.debug("xiaomi_voice_bridge stream view: tee open failed: %s", err)
+                    tee = None
+                    tee_path = None
+        buf = bytearray()
+        committed = False
         try:
             await out.prepare(request)
             if first:
                 await out.write(first)
+                if tee is not None:
+                    buf.extend(first)
             async for chunk in resp.content.iter_chunked(65536):
                 await out.write(chunk)
+                if tee is not None:
+                    buf.extend(chunk)
+                    if len(buf) >= 512 * 1024:
+                        data = bytes(buf)
+                        buf.clear()
+                        await self.hass.async_add_executor_job(tee.write, data)
             await out.write_eof()
+            committed = True
         except (ConnectionResetError, asyncio.CancelledError):
             pass
         finally:
             resp.release()
+            # 收尾放到独立任务里：客户端断连会让本请求协程被取消，
+            # 若在 finally 里继续 await，会跳过提交而留下 .part。
+            if tee is not None:
+                self.hass.async_create_task(
+                    self._finish_tee(tee, buf, tee_path, cache_target, committed, inflight_key)
+                )
+            elif inflight_key:
+                self.hass.data.setdefault(DOMAIN, {}).setdefault(
+                    "_tee_inflight", set()
+                ).discard(inflight_key)
         return out
+
+    async def _finish_tee(self, tee, buf, part, target, committed, inflight_key):
+        """Flush/close the tee file and promote it to cache (or drop it)."""
+        try:
+            if buf:
+                data = bytes(buf)
+                buf.clear()
+                await self.hass.async_add_executor_job(tee.write, data)
+            await self.hass.async_add_executor_job(tee.close)
+            if committed:
+                ok = await self.hass.async_add_executor_job(_commit_part, part, target)
+                if ok:
+                    _LOGGER.info(
+                        "xiaomi_voice_bridge stream view: cached while playing %s", part
+                    )
+            else:
+                await self.hass.async_add_executor_job(_drop_part, part)
+        except Exception as err:  # noqa: BLE001 - cache is best effort
+            _LOGGER.debug("xiaomi_voice_bridge stream view: tee finish failed: %s", err)
+        finally:
+            if inflight_key:
+                self.hass.data.setdefault(DOMAIN, {}).setdefault(
+                    "_tee_inflight", set()
+                ).discard(inflight_key)
 
 
 # Stop/pause phrases handled by the ubus stop listener. Kept separate from the
@@ -418,18 +579,10 @@ async def _ubus_play_operation(session, cloud, device_id, action):
     MIOT pause action on the media_player entity does not reliably do so.
     """
     message = {"action": action, "media": "app_ios"}
-    body = urllib.parse.urlencode({
-        "deviceId": device_id,
-        "method": "player_play_operation",
-        "path": "mediaplayer",
-        "message": json.dumps(message, ensure_ascii=False),
-        "requestId": _rid(),
-    })
-    text = await _post_mina(session, "/remote/ubus", body, cloud)
-    rdt = json.loads(text)
-    ok = rdt.get("code") == 0 and (rdt.get("data") or {}).get("code") == 0
+    rdt = await _ubus(session, cloud, device_id, "player_play_operation", "mediaplayer", message)
+    ok = _dev_ok(rdt)
     _LOGGER.info("xiaomi_voice_bridge: ubus %s device=%s ok=%s resp=%s",
-                 action, device_id, ok, json.dumps(rdt, ensure_ascii=False)[:200])
+                 action, device_id, ok, json.dumps(rdt, ensure_ascii=False)[:200] if rdt else None)
     return ok
 
 
@@ -470,7 +623,16 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
     if not song_id:
         _LOGGER.warning("xiaomi_voice_bridge push_song: empty song id")
         return False
-    local_host = str(cfg.get("local_host") or "http://127.0.0.1:8123").rstrip("/")
+    # This URL is fetched by the SPEAKER, not by HA. A loopback address (127.0.0.1)
+    # would point at the speaker itself, so the push is accepted (ubus ok) but no
+    # audio ever plays. Default to a LAN sample address and warn on loopback.
+    local_host = str(cfg.get("local_host") or "http://192.168.1.2:8123").rstrip("/")
+    if "127.0.0.1" in local_host or "localhost" in local_host:
+        _LOGGER.warning(
+            "xiaomi_voice_bridge: local_host=%s is loopback; speakers cannot fetch it. "
+            "Set local_host to this HA instance's LAN address (e.g. http://192.168.1.2:8123).",
+            local_host,
+        )
     local_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
     # No pre-push probe: it used to wait up to 5s x2 for the first byte, then
     # still pushed the same URL. The stream view handles empty upstreams instead.
@@ -486,11 +648,11 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
             return
         if mode == "short":
             text = "稍后"
-            await _tts(session, cloud, device_id, text)
+            await _tts(hass, session, cloud, device_id, speaker, text)
             wait_s = 0.6
         else:
             text = announcement or (f"即将播放{artist}的{title}" if artist else f"即将播放{title}")
-            await _tts(session, cloud, device_id, text)
+            await _tts(hass, session, cloud, device_id, speaker, text)
             wait_s = _tts_wait_seconds(text, cfg)
         _LOGGER.info("xiaomi_voice_bridge: announce_mode=%s wait %.2fs for %r", mode, wait_s, text)
         if wait_s > 0:
@@ -520,25 +682,31 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
         "play_behavior": "REPLACE_ALL",
     }
     message = {"startaudioid": audio_id, "music": json.dumps(music, ensure_ascii=False)}
-    body = urllib.parse.urlencode({
-        "deviceId": device_id,
-        "method": "player_play_music",
-        "path": "mediaplayer",
-        "message": json.dumps(message, ensure_ascii=False),
-        "requestId": _rid(),
+    rdt = await _ubus(session, cloud, device_id, "player_play_music", "mediaplayer", message)
+    ok = _dev_ok(rdt)
+    _LOGGER.info(
+        "xiaomi_voice_bridge: push %r audioID=%s url=%s code=%s data.code=%s ok=%s",
+        title, audio_id, local_url,
+        (rdt or {}).get("code"), ((rdt or {}).get("data") or {}).get("code"), ok,
+    )
+    if ok:
+        return True
+    # songloft's last resort: plain player_play_url, bypassing the music API
+    # (no audioID, no lyrics). Some firmwares accept player_play_music with
+    # code=0 but never start the stream; this path still gets audio out.
+    _LOGGER.warning(
+        "xiaomi_voice_bridge: player_play_music failed for %r, falling back to player_play_url", title
+    )
+    rdt2 = await _ubus(session, cloud, device_id, "player_play_url", "mediaplayer", {
+        "url": local_url, "type": 2, "media": "app_ios",
     })
-    try:
-        text = await _post_mina(session, "/remote/ubus", body, cloud)
-        rdt = json.loads(text)
-        ok = rdt.get("code") == 0 and (rdt.get("data") or {}).get("code") == 0
-        _LOGGER.info(
-            "xiaomi_voice_bridge: push %r audioID=%s url=%s code=%s data.code=%s ok=%s",
-            title, audio_id, local_url, rdt.get("code"), (rdt.get("data") or {}).get("code"), ok,
-        )
-        return ok
-    except Exception as err:
-        _LOGGER.error("xiaomi_voice_bridge: player_play_music failed: %s", err)
-        return False
+    ok2 = _dev_ok(rdt2)
+    _LOGGER.info(
+        "xiaomi_voice_bridge: player_play_url %r ok=%s code=%s data.code=%s",
+        title, ok2, (rdt2 or {}).get("code"), ((rdt2 or {}).get("data") or {}).get("code"),
+    )
+    return ok2
+
 
 
 async def async_setup(hass):
@@ -641,7 +809,7 @@ async def async_setup(hass):
 
         # 1) Search hint TTS — interrupt Xiaoai's native playback ASAP
         session = async_get_clientsession(hass)
-        tts_code = await _tts(session, cloud, device_id, "正在搜索，请稍候")
+        tts_code = await _tts(hass, session, cloud, device_id, speaker, "正在搜索，请稍候")
         _LOGGER.info("xiaomi_voice_bridge: probe speaker=%s xiaoai_id=%s tts_code=%s", speaker, device_id, tts_code)
         if call.data.get("probe_only"):
             combos = await _probe_tts_combos(session, cloud, device_id)
