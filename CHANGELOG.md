@@ -3,6 +3,27 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-05 — 1.1.9
+
+Stream and config hardening, driven by "playlist plays then fails" reports.
+
+- **Stream view caches while playing**: bytes relayed to the speaker are teed
+  into `xiaomi_preload/*.part` and atomically promoted only when the whole
+  track arrived and the mp3 header is valid; an aborted relay drops the part
+  file. Playback never waits for the cache, so the first track of a playlist
+  still starts immediately, and the next track hits a ready local file.
+- **Config flow**: the default `local_host` is a LAN address instead of
+  `http://127.0.0.1:8123` (speakers used to pull the stream from themselves);
+  pre-selected speakers are filtered against the live `media_player` list so a
+  hard-coded placeholder can no longer be submitted; `stream_bitrate` is a
+  numeric field (32-320), fixing `expected str` when the UI submits a string.
+- **ubus calls are serialised per device** (`asyncio.Lock`, matching
+  songloft's ubus queue), and only `data.code != 0` counts as failure.
+- **Push falls back** to `player_play_url` when `player_play_music` is
+  rejected; TTS walks `xiaomi_miot.intelligent_speaker` →
+  `player_play_tts` → `mibrain/text_to_speech`, with a start margin before the
+  announce wait.
+
 ## 2026-12-03 — 1.1.8
 
 Added `xiaomi_voice_bridge.parse_time` (response-only service). It turns a
