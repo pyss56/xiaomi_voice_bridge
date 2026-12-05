@@ -103,8 +103,32 @@ async def _playlist_options(hass, current):
     return options
 
 
+def _as_bitrate(value):
+    """Normalize a stored bitrate to int (old configs may hold the string "128")."""
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return int(DEFAULT_CONFIG["stream_bitrate"])
+
+
 def _schema(hass, current, playlist_options=None):
-    speakers = current.get("speakers") or [current.get("speaker")] or [DEFAULT_CONFIG["speaker"]]
+    speaker_opts = _speaker_options(hass)
+    valid_values = {o["value"] for o in speaker_opts}
+    # Only pre-select speakers that are actually discoverable in this HA instance.
+    # A fresh install starts from DEFAULT_CONFIG, whose speaker value is a placeholder
+    # entity that does not exist; pre-selecting it makes the form fail validation on
+    # submit ("entity not in options"). Filter it out so the user must pick real
+    # speakers, and drop stale IDs left over from old configs.
+    configured = current.get("speakers")
+    if not configured:
+        single = current.get("speaker")
+        configured = [single] if single else []
+    seen = set()
+    speakers = []
+    for sid in configured:
+        if sid in valid_values and sid not in seen:
+            seen.add(sid)
+            speakers.append(sid)
     if playlist_options is None:
         playlist_options = [{"value": "", "label": "不指定（默认 我喜爱/star）"}]
     fav_target = str(current.get("favorite_playlist_id") or "")
@@ -118,7 +142,7 @@ def _schema(hass, current, playlist_options=None):
         vol.Required("local_host", default=current.get("local_host", DEFAULT_CONFIG["local_host"])): str,
         vol.Required("speakers", default=speakers): selector.SelectSelector(
             selector.SelectSelectorConfig(
-                options=_speaker_options(hass), multiple=True, mode="list"
+                options=speaker_opts, multiple=True, mode="list"
             )
         ),
         vol.Optional("trigger_keywords", default=current.get("trigger_keywords", DEFAULT_CONFIG["trigger_keywords"])): str,
@@ -155,19 +179,12 @@ def _schema(hass, current, playlist_options=None):
             ),
         vol.Optional("poll_interval_sec", default=current.get("poll_interval_sec", DEFAULT_CONFIG["poll_interval_sec"])): vol.Coerce(float),
         vol.Optional("playlist_aliases", default=current.get("playlist_aliases", DEFAULT_CONFIG["playlist_aliases"])): str,
-        vol.Optional("stream_bitrate", default=int(current.get("stream_bitrate", DEFAULT_CONFIG["stream_bitrate"]))):
-            selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=[
-                        {"value": "64", "label": "64 kbps"},
-                        {"value": "96", "label": "96 kbps"},
-                        {"value": "128", "label": "128 kbps"},
-                        {"value": "192", "label": "192 kbps"},
-                        {"value": "256", "label": "256 kbps"},
-                        {"value": "320", "label": "320 kbps"},
-                    ], mode="dropdown",
-                )
-            ),
+        # Bitrate is a plain number in kbps end to end (config, URL params, Subsonic).
+        # It used to be a SelectSelector whose options were strings while the default
+        # was an int: submitting the untouched default made HA raise "expected str".
+        # Coerce keeps it numeric whichever way the frontend sends it.
+        vol.Optional("stream_bitrate", default=_as_bitrate(current.get("stream_bitrate", DEFAULT_CONFIG["stream_bitrate"]))):
+            vol.All(vol.Coerce(int), vol.Range(min=32, max=320)),
         vol.Optional("tts_char_sec", default=float(current.get("tts_char_sec", DEFAULT_CONFIG["tts_char_sec"]))): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=0.5)),
         vol.Optional("tts_tail_sec", default=float(current.get("tts_tail_sec", DEFAULT_CONFIG["tts_tail_sec"]))): vol.All(vol.Coerce(float), vol.Range(min=0, max=3)),
     })

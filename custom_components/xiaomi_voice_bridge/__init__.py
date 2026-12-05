@@ -32,7 +32,7 @@ DEFAULT_CONFIG = {
     "salt": "your_salt",
     "speaker": "media_player.xiaomi_speaker_play_control",
     "speakers": ["media_player.xiaomi_speaker_play_control"],
-    "local_host": "http://127.0.0.1:8123",
+    "local_host": "http://192.168.1.2:8123",
     "trigger_keywords": "播放,放,来一首,点歌",
     "exclude_keywords": "暂停,停止,关闭,空调",
     "playlist_keywords": "播放我的歌单,放我的歌单,播放歌单,放歌单,我的歌单,播放列表,播放榜单,榜单",
