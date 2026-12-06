@@ -595,8 +595,10 @@ async def async_handle_stop_command(hass, command, speaker):
         return False
     speaker = (speaker or "").strip()
     if not speaker:
-        speakers = cfg.get("speakers") or [cfg.get("speaker")]
-        speaker = speakers[0] if speakers else ""
+        # "谁发起谁播放": stop only the speaker that heard the command. Never
+        # fall back to the first checked speaker and stop an unrelated device.
+        _LOGGER.info("xiaomi_voice_bridge stop %r has no originating speaker; skip", command)
+        return False
     cloud, device_id, diag = _miot_credentials(hass, speaker)
     if cloud is None or not device_id:
         _LOGGER.warning("xiaomi_voice_bridge stop: no creds/device for %s (%s)", speaker, diag)

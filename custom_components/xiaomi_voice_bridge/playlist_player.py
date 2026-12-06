@@ -614,8 +614,11 @@ async def handle_command(hass, command, speaker):
     cfg = _get_config(hass)
     speaker = (speaker or "").strip()
     if not speaker:
-        speakers = cfg.get("speakers") or [cfg.get("speaker")]
-        speaker = speakers[0] if speakers else ""
+        # "谁发起谁播放": never guess a device from the checked-speakers list.
+        # The shared xiaomi_voice_command event always carries the originating
+        # speaker; if it is missing there is no target to act on.
+        _LOGGER.info("xiaomi_voice_bridge command %r has no originating speaker; skip", command)
+        return False
     pl = _phrases(cfg, "playlist_keywords", DEF_PLAYLIST_PREFIXES) + ("播放榜单", "榜单")
     fav = _phrases(cfg, "favorite_keywords", DEF_FAVORITE_PHRASES)
     nxt = _phrases(cfg, "next_keywords", DEF_NEXT_PHRASES)

@@ -520,17 +520,22 @@ def _match_voice_command(text, cfg):
 
 
 def _speaker_for_trigger(hass, cfg, trigger_entity):
-    """Map a conversation sensor entity to its configured play_control speaker."""
-    speakers = _as_list(cfg.get("speakers")) or [cfg.get("speaker")]
-    if not trigger_entity:
-        return speakers[0] if speakers else cfg.get("speaker")
+    """Resolve the speaker that ORIGINATED the utterance ("谁发起谁播放").
+
+    The only valid playback target is the play_control entity paired with the
+    conversation sensor that fired. The UI "speakers" checkboxes are NOT a
+    routing priority — they only decide which entities config_flow offers and
+    are consumed by the poller's auto-discovery. Never fall back to the first
+    checked speaker: that would play on a different device than the one that
+    actually heard the command.
+    """
     # sensor.xiaomi_<model>_<did>_conversation -> media_player.xiaomi_<model>_<did>_play_control
-    m = re.match(r"sensor\.(xiaomi_.+)_conversation$", trigger_entity)
+    m = re.match(r"sensor\.(xiaomi_.+)_conversation$", trigger_entity or "")
     if m:
-        candidate = "media_player." + m.group(1) + "_play_control"
-        if candidate in speakers:
-            return candidate
-    return speakers[0] if speakers else cfg.get("speaker")
+        return "media_player." + m.group(1) + "_play_control"
+    # No trigger entity => no originating speaker. Returning "" makes the play
+    # service skip rather than guessing a device from the checked list.
+    return ""
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:

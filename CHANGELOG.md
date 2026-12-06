@@ -3,6 +3,17 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-06 — 1.1.10
+
+Playback target is now bound to the speaker that actually heard the command.
+
+- **"谁发起谁播放"**: removed the `speakers[0]` fallback from the play/stop
+  routing. When a voice command has no originating speaker, the bridge now
+  skips instead of guessing the first checked speaker, so a command spoken on
+  one device can no longer start or stop playback on a different one.
+- The UI "speakers" checkboxes remain a discovery/selection aid only; they are
+  not a playback-routing priority.
+
 ## 2026-12-05 — 1.1.9
 
 Stream and config hardening, driven by "playlist plays then fails" reports.
