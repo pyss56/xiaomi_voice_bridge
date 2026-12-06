@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 import urllib.parse
 from datetime import datetime
@@ -25,11 +26,17 @@ from homeassistant.util import dt as dt_util
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN = "xiaomi_voice_bridge"
+
+# Subsonic salt is client-generated and the server never stores/validates a fixed
+# value (it recomputes md5(password + s) from the s sent in each request).
+# So generate one per runtime; no need to persist or let the user configure it.
+# A stable value within a run keeps stream URLs and token checks consistent.
+_RUNTIME_SALT = secrets.token_hex(16)
+
 DEFAULT_CONFIG = {
     "base_url": "https://music.example.com/rest",
     "user": "your_user",
     "password": "your_password",
-    "salt": "your_salt",
     "speaker": "media_player.xiaomi_speaker_play_control",
     "speakers": ["media_player.xiaomi_speaker_play_control"],
     "local_host": "http://192.168.1.2:8123",
@@ -445,6 +452,9 @@ def _get_config(hass):
     entry_cfg = hass.data.get(DOMAIN, {}).get("config")
     if isinstance(entry_cfg, dict):
         cfg.update({k: v for k, v in entry_cfg.items() if k in DEFAULT_CONFIG and v not in (None, "")})
+    # salt is generated at runtime, never read from stored config (old entries
+    # may still hold an obsolete "your_salt" value — deliberately ignored).
+    cfg["salt"] = _RUNTIME_SALT
     return cfg
 
 

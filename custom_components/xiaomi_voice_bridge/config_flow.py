@@ -17,7 +17,7 @@ from homeassistant.helpers import area_registry as ar_mod
 from homeassistant.helpers import device_registry as dr_mod
 from homeassistant.helpers import entity_registry as er_mod
 
-from . import DEFAULT_CONFIG, DOMAIN
+from . import DEFAULT_CONFIG, DOMAIN, _RUNTIME_SALT
 
 
 def _speaker_options(hass):
@@ -79,11 +79,11 @@ async def _playlist_options(hass, current):
     """Build dropdown options from Subsonic 'my playlists' (public=false)."""
     options = [{"value": "", "label": "不指定（默认 我喜爱/star）"}]
     base = (current.get("base_url") or "").strip()
-    if not (base and current.get("user") and current.get("password") is not None and current.get("salt")):
+    if not (base and current.get("user") and current.get("password") is not None):
         return options
     try:
-        t = hashlib.md5((current["password"] + current["salt"]).encode()).hexdigest()
-        params = {"u": current["user"], "t": t, "s": current["salt"], "v": "1.16.1", "c": "ha", "f": "json"}
+        t = hashlib.md5((current["password"] + _RUNTIME_SALT).encode()).hexdigest()
+        params = {"u": current["user"], "t": t, "s": _RUNTIME_SALT, "v": "1.16.1", "c": "ha", "f": "json"}
         url = base.rstrip("/") + "/getPlaylists?" + urllib.parse.urlencode(params)
         session = async_get_clientsession(hass)
         async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
@@ -138,7 +138,6 @@ def _schema(hass, current, playlist_options=None):
         vol.Required("password", default=current["password"]): selector.selector(
             {"text": {"type": "password"}}
         ),
-        vol.Required("salt", default=current["salt"]): str,
         vol.Required("local_host", default=current.get("local_host", DEFAULT_CONFIG["local_host"])): str,
         vol.Required("speakers", default=speakers): selector.SelectSelector(
             selector.SelectSelectorConfig(
