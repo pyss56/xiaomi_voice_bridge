@@ -14,6 +14,15 @@
  *   node scripts/release.mjs --dry-run            # 只打印将要做什么
  *   node scripts/release.mjs --no-wait            # push 后不等 Release（不推荐）
  *
+ * 版本号约定（完整版见 README「发布流程 → 版本号约定」）：
+ *   - patch(z)：修 bug、改文案、内部整理、安全修补 —— 安全修复单独发 patch，
+ *     不攒进下一个功能批次；
+ *   - minor(y)：一批新功能，本项目里基本是一种新配置条目或一条新服务链，
+ *     功能攒批发一个 minor，别做一半发一次；
+ *   - major(x)：不兼容变更（条目字段改名/语义变化、服务参数含义变化、需用户迁移）。
+ *   同一版本号只发一次；已发布版本要改内容时删 Release + 删 tag 后重推，
+ *   让工作流按同一个号重建，而不是 --set 复用旧号。
+ *
  * 可选 HA 联动（默认关闭，需要环境变量，脚本本身不含任何内网地址/凭据）：
  *   HA_URL=http://homeassistant.local:8123 HA_TOKEN_FILE=C:/path/token.md \
  *     node scripts/release.mjs --ha              # 刷新 Marketplace 并报告是否有更新

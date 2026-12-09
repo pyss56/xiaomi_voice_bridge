@@ -110,6 +110,22 @@ node scripts/release.mjs --dry-run          # 仅检查，不发布
 
 脚本在确认 Release 真实存在（draft 或 pre-release 视为失败）后才会报告成功。可选 `--ha` 参数刷新 Home Assistant Marketplace 条目并打印当前版本状态；`--ha --install` 同时执行安装（之后需重启 HA）。`--ha` 需要 `HA_URL` 加 `HA_TOKEN` 或 `HA_TOKEN_FILE`，地址和 token 均不会写入本仓库。
 
+### 版本号约定
+
+`x.y.z` 三位各有含义，不是「改一次升一位」：
+
+- **第三位 `z`（patch）** — 修 bug、改文案、内部整理、安全修补。凡是让已发布功能「按原样工作得更好」的改动都走这里。安全修复必须单独发 patch，不等下一个功能批次。
+- **第二位 `y`（minor）** — 一批新功能。本项目里基本对应「新增一种配置条目」（llm / camera / washer / 爱快在场各占一个）或一条新的服务链。功能先在本地攒成一批，一次发一个 minor，而不是做一半发一次。
+- **第一位 `x`（major）** — 不兼容变更：条目字段改名或语义变化、服务参数含义变化、要求用户手动迁移（例如历史上那次全历史脱敏重写）。
+
+配套规则：
+
+- 一个 minor 之后紧跟着的修补只升 patch，别把修补再升成 minor。
+- 同一个版本号只发一次。改了代码就升 patch 出新 Release，不要用 `--set` 复用旧号去改已有 Release 的内容。
+- 已发布版本确实有遗漏需要修（如 1.4.1 发出去才发现文案里留着真实地址）：删 Release、删本地和远端 tag，提交修正后重推，让工作流按同一个号重建到新 commit。
+- 允许空号。1.4.0 曾在开发期写进 `manifest.json` 但从未打 tag，随后按 patch 递增成 1.4.1；Marketplace 只比较版本大小，跳号不影响更新判断，不必补发。
+- `CHANGELOG.md` 的标题用最终发布号，并在发版前改好 —— 发版脚本只提交 `manifest.json`，`CHANGELOG` 要单独 commit。
+
 ## 事件消费
 
 ```yaml
