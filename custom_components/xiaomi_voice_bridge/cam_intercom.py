@@ -4,7 +4,7 @@
 通过同源的 /api/xiaomi_voice_bridge/cam_talk WebSocket 发进来；本模块把它
 转发到 mibee-nvr 的 /api/ws/camera/<id>/audio-upstream（localhost:9090）。
 
-这样避免浏览器直接连 http://10.3.3.15:9090 的跨域/混合内容问题，也不需要
+这样避免浏览器直接连 http://<NVR_LAN_IP>:9090 的跨域/混合内容问题，也不需要
 改反代配置——HA 自身的 /api/* 已经随 HTTPS 域名一起代理。
 """
 from __future__ import annotations
