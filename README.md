@@ -16,7 +16,10 @@ Home Assistant 自定义集成，实现以下功能：
 - `washer.py` — `washer_start` 服务（洗衣程序 / 水温 / 转速 / 水位，可 dry-run 试算）。
 - `cam_live.py`、`cam_intercom.py` — 摄像头抓拍片段与门铃对讲相关服务。
 
-> `presence.py`（爱快在场判定）与 `device_tracker.py` 属于**部署侧代码，不在本仓库**：前者带本机路由的兜底凭据。
+> **站点私有配置放在 `local_site.py`**（已 gitignore）：NVR 地址/账号、摄像头 ID、go2rtc 流名、洗衣机设备 id 等。
+> 该文件不存在时摄像头端点、对讲代理、洗衣机默认程序查询自动跳过，其余功能照常。
+>
+> `presence.py`（爱快在场判定）与 `device_tracker.py` 同样属于**部署侧代码，不在本仓库**：前者带本机路由的兜底凭据。
 > 把它们放进集成目录即启用「家庭在场」，不放也能正常加载——`__init__.py` 对这两个模块是可选导入，缺失时自动跳过相关服务与轮询。
 
 ## 语音指令

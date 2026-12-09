@@ -30,17 +30,22 @@ _LOGGER = logging.getLogger(__name__)
 
 DOMAIN = "xiaomi_voice_bridge"
 PATH = "/api/xiaomi_voice_bridge/cam_live"
-GO2RTC_RTSP = "rtsp://127.0.0.1:8554/{cam}"
-FFMPEG = "/usr/bin/ffmpeg"
 JPEG_SOI = b"\xff\xd8"
 JPEG_EOI = b"\xff\xd9"
 
-# go2rtc 里的流名（与 floorplan 的 CAM_KEY 对应：cam2/cam3/cam1）
-GO2RTC_STREAMS = {
-    "cam2": "mibee_cam2",
-    "cam3": "mibee_cam3",
-    "cam1": "mibee_cam1",
-}
+# go2rtc 的地址、ffmpeg 路径、流名映射都是站点私有信息，放在不随仓库发布的
+# local_site.py；该文件不存在时本模块整体不启用（端点不挂）。
+try:  # pragma: no cover - deployment-side config
+    from .local_site import CAM_LIVE
+except ImportError:  # pragma: no cover
+    CAM_LIVE = None
+
+_CFG = CAM_LIVE or {}
+# 前端短名 -> go2rtc 流名
+GO2RTC_STREAMS = _CFG.get("streams") or {}
+GO2RTC_RTSP = _CFG.get("rtsp") or "rtsp://127.0.0.1:8554/{cam}"
+FFMPEG = _CFG.get("ffmpeg") or "/usr/bin/ffmpeg"
+DEFAULT_CAM = _CFG.get("default_cam") or next(iter(GO2RTC_STREAMS), "cam")
 
 
 class LiveManager:
@@ -159,6 +164,9 @@ class LiveManager:
 
 async def register(hass):
     """把实时流 HTTP 端点挂到 HA 的 aiohttp app（幂等）。"""
+    if not GO2RTC_STREAMS:
+        _LOGGER.debug("cam_live: local_site.CAM_LIVE 未配置，跳过实时流端点")
+        return
     app = hass.http.app
     holder = hass.data.setdefault(DOMAIN, {})
     if holder.get("_cam_live_route"):
@@ -170,7 +178,7 @@ async def register(hass):
     from aiohttp import web
 
     async def handler(request: web.Request) -> web.StreamResponse:
-        cam = request.query.get("cam", "cam2")
+        cam = request.query.get("cam") or DEFAULT_CAM
         if cam not in GO2RTC_STREAMS:
             raise web.HTTPBadRequest(text=f"unknown camera {cam}")
 

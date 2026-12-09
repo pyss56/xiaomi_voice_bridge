@@ -1,6 +1,6 @@
 """摄像头对讲 WebSocket 代理。
 
-浏览器（https://ha.l.pyss.cn，安全上下文）拿到麦克风后，把 8kHz PCM 帧
+浏览器（HTTPS 反代下的安全上下文）拿到麦克风后，把 8kHz PCM 帧
 通过同源的 /api/xiaomi_voice_bridge/cam_talk WebSocket 发进来；本模块把它
 转发到 mibee-nvr 的 /api/ws/camera/<id>/audio-upstream（localhost:9090）。
 
@@ -19,13 +19,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "xiaomi_voice_bridge"   # 与 __init__.py 保持一致，避免循环导入
 
-NVR_WS = "http://127.0.0.1:9090/api/ws/camera/{cam}/audio-upstream"
-NVR_AUTH = ("admin", "REDACTED")
-CAM_IDS = {
-    "cam1": "cam-REDACTED-1",
-    "cam2": "cam-REDACTED-2",
-    "cam3": "cam-REDACTED-3",
-}
+# NVR 地址 / 账号 / 摄像头 ID 属于站点私有信息，放在不随仓库发布的
+# local_site.py 里；该文件不存在时本模块整体不启用（端点不挂）。
+try:  # pragma: no cover - deployment-side config
+    from .local_site import CAM_TALK
+except ImportError:  # pragma: no cover
+    CAM_TALK = None
+
 PATH = "/api/xiaomi_voice_bridge/cam_talk"
 
 
@@ -33,23 +33,31 @@ async def register(hass):
     """把 WS 代理挂到 HA 的 aiohttp app（幂等）。
     幂等标记放在 hass.data 里，不去改 aiohttp 路由对象的属性
     （aiohttp 的 Resource/RouteDef 用 __slots__，赋值会抛 can't set attribute）。"""
+    if not CAM_TALK:
+        _LOGGER.debug("cam_talk: local_site.CAM_TALK 未配置，跳过错讲代理")
+        return
     app = hass.http.app
     holder = hass.data.setdefault(DOMAIN, {})
     if holder.get("_cam_talk_route"):
         return
 
+    cam_ids = CAM_TALK.get("cam_ids") or {}
+    default_cam = CAM_TALK.get("default_cam") or next(iter(cam_ids), "")
+    ws_template = CAM_TALK.get("nvr_ws") or ""
+    nvr_auth = tuple(CAM_TALK.get("nvr_auth") or ())
+
     async def handler(request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=25, autoping=True)
         await ws.prepare(request)
-        cam = request.query.get("cam", "cam1")
-        cam_id = CAM_IDS.get(cam, CAM_IDS["cam1"])
+        cam = request.query.get("cam") or default_cam
+        cam_id = cam_ids.get(cam) or cam_ids.get(default_cam, "")
 
         session: ClientSession = async_get_clientsession(hass)
-        auth = base64.b64encode(("{}:{}".format(*NVR_AUTH)).encode()).decode()
+        auth = base64.b64encode(("{}:{}".format(*nvr_auth)).encode()).decode()
         upstream = None
         try:
             upstream = await session.ws_connect(
-                NVR_WS.format(cam=cam_id),
+                ws_template.format(cam=cam_id),
                 headers={"Authorization": "Basic " + auth},
                 heartbeat=25,
             )

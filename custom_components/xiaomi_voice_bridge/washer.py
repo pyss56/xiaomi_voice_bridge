@@ -37,9 +37,16 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN = "xiaomi_voice_bridge"
 SERVICE_WASHER_START = "washer_start"
 
-# midealocal device_id of the front-load washer (model DB).
-DEFAULT_WASHER_DEVICE_ID = 0
-DEFAULT_PROGRAM_ENTITY = "input_select.washer_default_program"
+# midealocal device_id 与默认程序 helper 都是站点私有信息，放在不随仓库发布的
+# local_site.py；缺省时按「只认服务参数里的 device_id / program」工作。
+try:  # pragma: no cover - deployment-side config
+    from .local_site import WASHER as _WASHER_SITE
+except ImportError:  # pragma: no cover
+    _WASHER_SITE = None
+
+_SITE = _WASHER_SITE or {}
+DEFAULT_WASHER_DEVICE_ID = _SITE.get("device_id")
+DEFAULT_PROGRAM_ENTITY = _SITE.get("program_entity") or ""
 
 # Helper states that mean "do not override anything".
 _FOLLOW_MACHINE = {"跟随机器", "跟随", "follow", "", "unknown", "unavailable", "none"}
@@ -187,8 +194,8 @@ async def _handle_washer_start(hass: HomeAssistant, call: ServiceCall) -> dict:
 
     overrides = _overrides(data)
 
-    # No explicit program -> fall back to the default-program helper.
-    if "program" not in overrides:
+    # No explicit program -> fall back to the default-program helper (if configured).
+    if "program" not in overrides and DEFAULT_PROGRAM_ENTITY:
         helper = hass.states.get(DEFAULT_PROGRAM_ENTITY)
         state = (helper.state if helper else "").strip()
         if state and state.lower() not in _FOLLOW_MACHINE:

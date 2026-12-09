@@ -3,6 +3,25 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-09 — 1.2.1
+
+Security fix: site-specific values that had been committed by mistake now live
+in an untracked `local_site.py`.
+
+- 1.2.0 shipped `cam_intercom.py`, `cam_live.py` and `washer.py` with the
+  author's own deployment values baked in: an NVR HTTP-Basic credential, three
+  camera UUIDs, a go2rtc stream map, the washer's `midealocal` device id and
+  the default-program helper entity. None of that belongs in a public plugin.
+- Those constants (and the `CAM_TALK` / `CAM_LIVE` / `WASHER` blocks used by
+  the snapshot and clip handlers in `__init__.py`) now come from
+  `custom_components/xiaomi_voice_bridge/local_site.py`, which is gitignored.
+  When the file is absent the camera endpoints, the intercom proxy and the
+  washer helper lookup are disabled — the integration still loads, and
+  `make_camera_clip` returns `nvr_not_configured` instead of failing.
+- Anyone who deployed 1.2.0 should rotate the NVR credential it exposed:
+  removing the value from the tree does not remove it from git history or from
+  the 1.2.0 release artifact.
+
 ## 2026-12-09 — 1.2.0
 
 LLM music assistant: the bridge now understands "心情有点低落，帮我放歌" style

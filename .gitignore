@@ -11,3 +11,6 @@ _t3.py
 # 部署侧模块（本机部署代码，不属于插件）：含爱快路由兜底凭据与内网地址
 presence.py
 device_tracker.py
+
+# 站点私有配置（NVR 账号/摄像头 ID、go2rtc 流名、洗衣机设备 id）
+local_site.py

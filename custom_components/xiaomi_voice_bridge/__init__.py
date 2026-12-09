@@ -735,14 +735,15 @@ def _speaker_for_trigger(hass, cfg, trigger_entity):
 _WWW = "/config/www"
 _SNAP_DIR = _WWW + "/snaps"
 _CLIP_DIR = _WWW + "/clips"
-_NVR_API = "http://127.0.0.1:9090"
-_NVR_AUTH = ("admin", "REDACTED")
-# 楼道摄像头 camera id -> 对应的 HA camera 实体（用于映射快照到录像）
-_CAM_IDS = {
-    "cam1": "cam-REDACTED-1",
-    "cam2": "cam-REDACTED-2",
-    "cam3": "cam-REDACTED-3",
-}
+# NVR 地址/账号与摄像头 ID 是站点私有信息，放在不随仓库发布的 local_site.py。
+try:  # pragma: no cover - deployment-side config
+    from .local_site import CAM_TALK as _CAM_SITE
+except ImportError:  # pragma: no cover
+    _CAM_SITE = None
+_CAM_SITE = _CAM_SITE or {}
+_NVR_API = _CAM_SITE.get("nvr_api") or "http://127.0.0.1:9090"
+_NVR_AUTH = tuple(_CAM_SITE.get("nvr_auth") or ())
+_CAM_IDS = _CAM_SITE.get("cam_ids") or {}
 
 
 def _snap_stamp(name: str) -> str:
@@ -793,7 +794,9 @@ async def _handle_make_camera_clip(call: ServiceCall) -> dict:
     stamp = _snap_stamp(snap)
     if not stamp:
         return {"ok": False, "error": "bad_snap"}
-    cam = (call.data.get("cam") or "cam1").strip()
+    cam = (call.data.get("cam") or _CAM_SITE.get("default_cam") or "cam").strip()
+    if not _NVR_AUTH or not _CAM_IDS.get(cam):
+        return {"ok": False, "error": "nvr_not_configured"}  # 站点未配置 local_site.CAM_TALK
     seconds = max(4, min(int(call.data.get("seconds", 12)), 40))
 
     os.makedirs(_CLIP_DIR, exist_ok=True)
@@ -820,7 +823,7 @@ async def _handle_make_camera_clip(call: ServiceCall) -> dict:
         # 快照时间戳是本地时间（UTC+8），NVR API 用 UTC
         utc = local.replace(tzinfo=timezone(timedelta(hours=8))).astimezone(timezone.utc)
         q = utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-        cid = _CAM_IDS.get(cam, _CAM_IDS["cam1"])
+        cid = _CAM_IDS.get(cam) or ""
         # 查该时刻所在的录像（API 返回覆盖时间段的小时录像）
         try:
             data = json.loads(_api("/api/recordings?limit=8&camera_id=" + cid +
