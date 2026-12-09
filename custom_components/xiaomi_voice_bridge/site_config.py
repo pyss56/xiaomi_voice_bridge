@@ -24,12 +24,49 @@ DOMAIN = "xiaomi_voice_bridge"
 DEFAULT_HOME_WINDOW_MIN = 10
 
 
+_LOCAL_MODULE = None
+
+
 def _local():
+    """部署侧私有配置模块（local_site.py）。
+
+    优先用组件目录里的 ``local_site.py``；找不到时再找 HA 配置目录根下的
+    ``xiaomi_voice_bridge_local_site.py``。
+
+    为什么要第二个位置：Home Assistant Marketplace / HACS 更新集成时会**整体
+    替换组件目录**，放在目录里的私有文件会被一起删掉（NVR 地址、洗衣机
+    device_id、爱快成员表都会丢，表现为摄像头/洗衣机/在场集体"未配置"）。
+    把同一份文件放在配置目录根下就能扛过更新。
+    """
+    global _LOCAL_MODULE
+    if _LOCAL_MODULE is not None:
+        return _LOCAL_MODULE
     try:  # 部署侧文件，可能不存在
         from . import local_site
     except ImportError:  # pragma: no cover
+        local_site = None
+    if local_site is not None:
+        _LOCAL_MODULE = local_site
+        return _LOCAL_MODULE
+    import os
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    # .../custom_components/xiaomi_voice_bridge/site_config.py -> HA 配置目录
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(root, "xiaomi_voice_bridge_local_site.py")
+    if not os.path.isfile(path):
         return None
-    return local_site
+    try:
+        spec = spec_from_file_location("xiaomi_voice_bridge_local_site", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as err:  # noqa: BLE001 - 私有文件坏了不该拖垮集成
+        _LOGGER.warning("site_config: 读取 %s 失败: %s", path, err)
+        return None
+    _LOCAL_MODULE = module
+    return _LOCAL_MODULE
 
 
 def _entry(hass):

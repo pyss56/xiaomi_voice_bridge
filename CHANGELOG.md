@@ -3,6 +3,25 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-09 — 1.5.1
+
+Private site config survives an update now.
+
+Home Assistant's Marketplace (and HACS) replaces the whole integration
+directory when it installs a release. `local_site.py` lives inside that
+directory and is not part of the repository, so every update deleted it -
+and with it the NVR address, the camera map, the washer device id and the
+iKuai member list. The three optional modules then looked "not configured"
+and quietly stopped registering their services and endpoints.
+
+- `site_config` now also looks for `xiaomi_voice_bridge_local_site.py` in the
+  HA configuration directory (the parent of `custom_components`), and uses it
+  when the copy inside the component directory is gone.
+- The file inside the component directory still wins, so existing setups keep
+  working unchanged.
+- Deployments that keep their private settings outside the component
+  directory survive the next update.
+
 ## 2026-12-09 — 1.5.0
 
 One entry instead of one entry per module.
