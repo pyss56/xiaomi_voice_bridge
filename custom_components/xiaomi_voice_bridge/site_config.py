@@ -1,13 +1,16 @@
 """站点配置解析（摄像头 / 洗衣机 / 爱快在场）。
 
 配置来源优先级：
-1. 同名 config entry（「摄像头」「洗衣机」「爱快在场」条目）——在 HA 界面上配置；
+1. 那唯一一个 config entry 的 ``data`` + ``options``（在 HA 界面上配置）；
 2. 本机 ``local_site.py``——部署侧文件，不随仓库发布（见 .gitignore）。
 
-两者都没有时返回空配置，调用方据此跳过注册：没有对应设备就不配置、也不注册服务。
+1.5.0 起不再一个模块一个条目：所有可选项都是同一个条目里的字段，由显式的
+``*_enabled`` 开关决定开不开（键不存在时视为开，兼容 1.5.0 之前的配置）。
+两者都没有时返回空配置，调用方据此跳过注册：没有对应设备就不配置、也不注册
+服务。
 
 「爱快在场」是唯一有硬前提的一项：它只对接爱快（iKuai）路由器的两个接口，
-没有爱快就没有任何可替代的数据源，所以条目本身既是开关也是接口声明。
+没有爱快就没有任何可替代的数据源，所以它的开关同时也是「我有这台路由器」的声明。
 """
 from __future__ import annotations
 
@@ -29,15 +32,15 @@ def _local():
     return local_site
 
 
-def _entry(hass, kind):
-    """取某个条目的配置（data 与 options 合并）。
+def _entry(hass):
+    """取那唯一一个条目的配置（data 与 options 合并）。
 
     先看 hass.data 里已经 setup 过的条目；集成重载或条目尚未 setup 时
     直接查配置条目表——否则「谁先 setup」会决定读到的是配置还是空，
-    device_tracker 这类在 main 条目里取的平台就会随机漏建。
+    device_tracker 这类在 setup 里取的平台就会随机漏建。
     """
     holder = (getattr(hass, "data", None) or {}).get(DOMAIN) or {}
-    cfg = holder.get(kind + "_config")
+    cfg = holder.get("config")
     if isinstance(cfg, dict) and cfg:
         return cfg
     try:
@@ -46,10 +49,18 @@ def _entry(hass, kind):
         return cfg if isinstance(cfg, dict) else {}
     for entry in entries:
         data = getattr(entry, "data", None) or {}
-        if data.get("_entry_kind", "main") != kind:
+        if data.get("_entry_kind", "main") != "main":
             continue
         return {**data, **(getattr(entry, "options", None) or {})}
     return cfg if isinstance(cfg, dict) else {}
+
+
+def _switched_on(cfg, key):
+    """可选项开关：键不存在视为开（1.5.0 之前的配置没有这个键）。"""
+    value = (cfg or {}).get(key)
+    if value is None:
+        return True
+    return bool(value)
 
 
 # ---- 外部数据源（软引用） ----------------------------------------------------
@@ -199,7 +210,9 @@ def _base(kind, attr):
 def cam_talk(hass):
     """摄像头对讲 + 抓拍/切片用：NVR 地址、账号、摄像头 ID 映射。"""
     cfg = _base("camera", "CAM_TALK")
-    entry = _entry(hass, "camera")
+    entry = _entry(hass)
+    if not _switched_on(entry, "camera_enabled"):
+        return {}
     if not entry:
         return cfg
     api = (entry.get("nvr_api") or cfg.get("nvr_api") or "http://127.0.0.1:9090").rstrip("/")
@@ -218,7 +231,9 @@ def cam_talk(hass):
 def cam_live(hass):
     """实时 MJPEG 流用：go2rtc RTSP 地址、ffmpeg 路径、流名映射。"""
     cfg = _base("camera", "CAM_LIVE")
-    entry = _entry(hass, "camera")
+    entry = _entry(hass)
+    if not _switched_on(entry, "camera_enabled"):
+        return {}
     if not entry:
         return cfg
     return {
@@ -232,11 +247,13 @@ def cam_live(hass):
 def washer(hass):
     """洗衣机：midealocal device_id 与默认程序 helper 实体。
 
-    条目里的空值不覆盖本机配置，也不塞进结果——否则「有条目但没填」会被当成
-    已配置，导致 washer_start 服务被无谓注册。
+    条目里的空值不覆盖本机配置，也不塞进结果——否则「填了开关但没填设备」
+    会被当成已配置，导致 washer_start 服务被无谓注册。
     """
     cfg = _base("washer", "WASHER")
-    entry = _entry(hass, "washer")
+    entry = _entry(hass)
+    if not _switched_on(entry, "washer_enabled"):
+        return {}
     if not entry:
         return cfg
     out = dict(cfg)
@@ -256,16 +273,27 @@ def presence(hass):
     """爱快（iKuai）在场判定配置。
 
     返回 ``{host, token, home_window, members}``。``local_site.PRESENCE`` 在这里
-    只作为「新建条目时的预填值」：本机那份配置提供成员与地址初值，但**是否启用
-    由条目决定**（见 presence_enabled）——这项功能只对接爱快，加条目就等于声明
-    「我有一台爱快，要开在场判定」。
+    只作为「新建时的预填值」：本机那份配置提供成员与地址初值，但**是否启用
+    由开关决定**（见 presence_enabled）——这项功能只对接爱快，打开开关就等于
+    声明「我有一台爱快，要开在场判定」。
 
     数据只可能来自爱快：``host``/``token`` 留空时由 presence.py 复用
     ``ikuai_connect`` 集成的凭据（``source`` 指定跟哪个条目，空 = 自动），
     两者都没有就直接停用，不再有硬编码兜底。
+
+    注意「多人」不是「多个模块」：一台路由器下面挂多少个成员都是 ``members``
+    这个列表里的一行，仍然是一份配置、一个开关。
     """
     cfg = _base("presence", "PRESENCE")
-    entry = _entry(hass, "presence")
+    entry = _entry(hass)
+    if not _switched_on(entry, "presence_enabled"):
+        return {
+            "host": "",
+            "token": "",
+            "source": "",
+            "home_window": DEFAULT_HOME_WINDOW_MIN * 60,
+            "members": [],
+        }
     out = {
         "host": str(cfg.get("host") or "").strip(),
         "token": str(cfg.get("token") or "").strip(),
@@ -292,11 +320,29 @@ def presence(hass):
 
 
 def presence_enabled(hass):
-    """「爱快在场」条目存在且配了成员才启用。
+    """「爱快在场」开关打开且配了成员才启用。
 
     和摄像头/洗衣机不同，这一项不看 local_site 是否配了：本机那份只用来预填
-    表单，真正开不开由条目决定（没条目就没有在场服务、端点和轮询）。
+    表单，真正开不开由开关决定（关掉后在场服务、端点和轮询全部撤掉）。
     """
-    if not _entry(hass, "presence"):
+    entry = _entry(hass)
+    if not _switched_on(entry, "presence_enabled"):
+        return False
+    if not entry:
         return False
     return bool(presence(hass).get("members"))
+
+
+def camera_enabled(hass):
+    """摄像头开关打开、且 NVR 地址/账号/一路摄像头都齐了才算启用。"""
+    if not _switched_on(_entry(hass), "camera_enabled"):
+        return False
+    cfg = cam_talk(hass)
+    return bool(cfg.get("nvr_ws") and cfg.get("nvr_auth") and cfg.get("cam_ids"))
+
+
+def washer_enabled(hass):
+    """洗衣机开关打开、且填了 midealocal device_id 才算启用。"""
+    if not _switched_on(_entry(hass), "washer_enabled"):
+        return False
+    return bool(washer(hass).get("device_id"))

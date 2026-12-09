@@ -3,6 +3,35 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-09 — 1.5.0
+
+One entry instead of one entry per module.
+
+Until now every optional capability was its own config entry, tagged with a
+private `_entry_kind` in `entry.data`, and "add integration" opened a menu
+listing the ones you had not added yet. That menu was the tell: the entries
+were features, not devices. None of them owned a device either — the
+`device_tracker` platform hangs off the main entry and everything else
+registers globally — so the entries were buying exactly one thing, the ability
+to delete a feature on its own.
+
+- **A single entry.** `Xiaomi Voice Bridge` is now added once. Its options
+  open a menu of sections: 点歌 / AI 音乐助手 / 摄像头 / 洗衣机 / 爱快在场.
+  Each section saves only its own fields, so editing one never clears another.
+- **Each optional module has a switch** (`camera_enabled`, `washer_enabled`,
+  `presence_enabled`). Off means "not configured": no services, no endpoints,
+  no polling. The key is absent in older configs and treated as on.
+- **Old entries are migrated, not abandoned.** Whatever you had as separate
+  LLM / camera / washer / presence entries is merged into the surviving
+  entry's options, the switches are written in as on, and the old entries are
+  removed. Nothing has to be retyped.
+- **Adding the integration twice now just says "already configured"** instead
+  of showing a four-row menu of half-labelled options.
+- `site_config` reads the one entry; `camera_enabled` / `washer_enabled`
+  / `presence_enabled` decide whether a module counts as configured.
+- `_get_config` merges a single config again; the LLM namespace special case
+  stays only for configs that have not been migrated yet.
+
 ## 2026-12-09 — 1.4.3
 
 Two real bugs behind "the add-entry page is empty" and "tapping two of the rows

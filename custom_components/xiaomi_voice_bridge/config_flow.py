@@ -165,6 +165,7 @@ def _camera_schema(current):
     """Schema for the optional '摄像头' entry (NVR + go2rtc)."""
     cur = current or {}
     return vol.Schema({
+        vol.Optional("camera_enabled", default=bool(cur.get("camera_enabled", True))): bool,
         vol.Optional("nvr_api", default=cur.get("nvr_api", "http://127.0.0.1:9090")): str,
         vol.Optional("nvr_user", default=cur.get("nvr_user", "")): str,
         vol.Optional("nvr_password", default=cur.get("nvr_password", "")): selector.selector(
@@ -186,6 +187,7 @@ def _washer_schema(current):
     """Schema for the optional '洗衣机' entry."""
     cur = current or {}
     return vol.Schema({
+        vol.Optional("washer_enabled", default=bool(cur.get("washer_enabled", True))): bool,
         vol.Optional("device_id", default=str(cur.get("device_id") or "")): str,
         vol.Optional("program_entity", default=cur.get("program_entity", "")): str,
     })
@@ -199,6 +201,7 @@ def _presence_schema(current, hass):
     except (TypeError, ValueError):
         minutes = 10.0
     return vol.Schema({
+        vol.Optional("presence_enabled", default=bool(cur.get("presence_enabled", True))): bool,
         **_source_field(hass, "ikuai_connect", "ikuai_source", cur),
         vol.Optional("ikuai_host", default=str(cur.get("ikuai_host") or "")): str,
         vol.Optional("ikuai_token", default=str(cur.get("ikuai_token") or "")): selector.selector(
@@ -352,78 +355,35 @@ def _schema(hass, current, playlist_options=None):
     })
 
 
+# 选项分节：一个条目装下所有可选项，不再一个模块一个条目。
+# 顺序即菜单顺序；键同时用于 options.step.<step> 的文案。
+SECTION_STEPS = ("main", "llm", "camera", "washer", "presence")
+
+
 class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    """单实例：一个条目，可选项都在「配置」里按节编辑。
+
+    以前每加一个可选项就是「添加集成」再来一次，菜单里列出还没加的模块；
+    模块本身没有独立设备，条目买到的只有「能单独删」，却要付出一域多卡片、
+    私有 `_entry_kind` 标记和按 kind 分派 options flow 的代价。现在统一成
+    一个条目 + 一组开关（*_enabled），1.5.0 之前的多条目由 __init__ 迁移。
+    """
+
     VERSION = 1
 
-    def _kinds(self):
-        return {_entry_kind(e) for e in self._async_current_entries()}
-
     async def async_step_user(self, user_input=None):
-        """Entry point: main entry first, then a menu of the optional ones."""
-        kinds = self._kinds()
-        if "main" not in kinds:
-            return await self.async_step_main(user_input)
-        options = [k for k in ("llm", "camera", "washer", "presence") if k not in kinds]
-        if not options:
+        """Single-instance integration: create the entry, or explain why not."""
+        if self._async_current_entries():
             return self.async_abort(reason="already_configured")
-        return self.async_show_menu(step_id="user", menu_options=options)
+        return await self.async_step_main(user_input)
 
     async def async_step_main(self, user_input=None):
-        """Main entry: Subsonic server, speakers and voice keywords."""
-        if "main" in self._kinds():
-            return self.async_abort(reason="already_configured")
+        """Main settings: Subsonic server, speakers and voice keywords."""
         if user_input is None:
             current = dict(DEFAULT_CONFIG)
             pl_opts = await _playlist_options(self.hass, current)
             return self.async_show_form(step_id="main", data_schema=_schema(self.hass, current, pl_opts))
-        data = {**user_input, "_entry_kind": "main"}
-        return self.async_create_entry(title="Xiaomi Voice Bridge 语音点歌", data=data)
-
-    async def async_step_llm(self, user_input=None):
-        """Independent LLM entry: switches + endpoint for the AI music assistant."""
-        if "llm" in self._kinds():
-            return self.async_abort(reason="already_configured")
-        if user_input is None:
-            return self.async_show_form(step_id="llm", data_schema=_llm_schema(DEFAULT_CONFIG, self.hass))
-        data = {**user_input, "_entry_kind": "llm"}
-        return self.async_create_entry(title="Xiaomi Voice Bridge · AI 音乐助手", data=data)
-
-    async def async_step_camera(self, user_input=None):
-        """Optional camera entry: NVR + go2rtc. 没有摄像头就不用添加这个条目。"""
-        if "camera" in self._kinds():
-            return self.async_abort(reason="already_configured")
-        if user_input is None:
-            return self.async_show_form(
-                step_id="camera", data_schema=_camera_schema(_camera_defaults(self.hass))
-            )
-        data = {**user_input, "_entry_kind": "camera"}
-        return self.async_create_entry(title="Xiaomi Voice Bridge · 摄像头", data=data)
-
-    async def async_step_washer(self, user_input=None):
-        """Optional washer entry: midealocal device id + default-program helper."""
-        if "washer" in self._kinds():
-            return self.async_abort(reason="already_configured")
-        if user_input is None:
-            return self.async_show_form(
-                step_id="washer", data_schema=_washer_schema(_washer_defaults(self.hass))
-            )
-        data = {**user_input, "_entry_kind": "washer"}
-        return self.async_create_entry(title="Xiaomi Voice Bridge · 洗衣机", data=data)
-
-    async def async_step_presence(self, user_input=None):
-        """Optional iKuai presence entry: router credentials + member/device map.
-
-        没有爱快路由器就不要加这个条目：这项功能只读爱快的终端上下线接口，
-        没有替代数据源；不加条目时在场相关的服务、端点、轮询一概不注册。
-        """
-        if "presence" in self._kinds():
-            return self.async_abort(reason="already_configured")
-        if user_input is None:
-            return self.async_show_form(
-                step_id="presence", data_schema=_presence_schema(_presence_defaults(self.hass), self.hass)
-            )
-        data = {**user_input, "_entry_kind": "presence"}
-        return self.async_create_entry(title="Xiaomi Voice Bridge · 爱快在场", data=data)
+        return self.async_create_entry(title="Xiaomi Voice Bridge 语音点歌", data=dict(user_input))
 
     @staticmethod
     @callback
@@ -432,46 +392,47 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
+    """Options = a menu of sections: 点歌 / LLM / 摄像头 / 洗衣机 / 爱快在场。"""
+
     async def async_step_init(self, user_input=None):
-        """Route options to the right form based on which entry was opened."""
-        kind = _entry_kind(self.config_entry)
-        if kind == "llm":
-            return await self.async_step_llm(user_input)
-        if kind == "camera":
-            return await self.async_step_camera(user_input)
-        if kind == "washer":
-            return await self.async_step_washer(user_input)
-        if kind == "presence":
-            return await self.async_step_presence(user_input)
-        return await self.async_step_main(user_input)
+        return self.async_show_menu(step_id="init", menu_options=list(SECTION_STEPS))
+
+    def _stored(self):
+        return {**self.config_entry.data, **self.config_entry.options}
+
+    async def _save(self, user_input):
+        # 只覆盖本节的字段：整份 options 提交会把别的节清空。
+        return self.async_create_entry(title="", data={**self.config_entry.options, **user_input})
 
     async def async_step_main(self, user_input=None):
         if user_input is None:
-            current = {**DEFAULT_CONFIG, **self.config_entry.data, **self.config_entry.options}
+            current = {**DEFAULT_CONFIG, **self._stored()}
             pl_opts = await _playlist_options(self.hass, current)
             return self.async_show_form(step_id="main", data_schema=_schema(self.hass, current, pl_opts))
-        return self.async_create_entry(title="", data=user_input)
+        return await self._save(user_input)
 
     async def async_step_llm(self, user_input=None):
         if user_input is None:
-            current = {**DEFAULT_CONFIG, **self.config_entry.data, **self.config_entry.options}
-            return self.async_show_form(step_id="llm", data_schema=_llm_schema(current, self.hass))
-        return self.async_create_entry(title="", data=user_input)
+            return self.async_show_form(
+                step_id="llm", data_schema=_llm_schema(self._stored(), self.hass)
+            )
+        return await self._save(user_input)
 
     async def async_step_camera(self, user_input=None):
         if user_input is None:
-            current = {**self.config_entry.data, **self.config_entry.options}
+            # 预填运行时实际生效的值（含 local_site.py 的兜底），不是只看条目。
+            current = {**_camera_defaults(self.hass), **self._stored()}
             return self.async_show_form(step_id="camera", data_schema=_camera_schema(current))
-        return self.async_create_entry(title="", data=user_input)
+        return await self._save(user_input)
 
     async def async_step_washer(self, user_input=None):
         if user_input is None:
-            current = {**self.config_entry.data, **self.config_entry.options}
+            current = {**_washer_defaults(self.hass), **self._stored()}
             return self.async_show_form(step_id="washer", data_schema=_washer_schema(current))
-        return self.async_create_entry(title="", data=user_input)
+        return await self._save(user_input)
 
     async def async_step_presence(self, user_input=None):
         if user_input is None:
-            current = {**self.config_entry.data, **self.config_entry.options}
+            current = {**_presence_defaults(self.hass), **self._stored()}
             return self.async_show_form(step_id="presence", data_schema=_presence_schema(current, self.hass))
-        return self.async_create_entry(title="", data=user_input)
+        return await self._save(user_input)

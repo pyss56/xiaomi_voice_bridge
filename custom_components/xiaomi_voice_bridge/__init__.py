@@ -70,7 +70,7 @@ DEFAULT_CONFIG = {
     "tts_char_sec": 0.20,
     "tts_tail_sec": 0.4,
     "stream_bitrate": 128,
-    # ---- LLM 配置（独立 config entry: _entry_kind=llm）----
+    # ---- LLM 配置（同一个条目的 options 段：AI 音乐助手）----
     "llm_enabled": True,            # 总开关：关掉后所有 LLM 路径都不介入
     "llm_mood_enabled": True,       # 情绪兜底："心情低落帮我放歌" -> 生成歌单
     "llm_miss_enabled": True,       # 点歌无匹配 -> LLM 从候选里挑，替代取第一个
@@ -80,6 +80,11 @@ DEFAULT_CONFIG = {
     "llm_model": "default",
     "llm_timeout_sec": 8.0,
     "llm_appliance_keywords": "",   # 额外家电词（逗号分隔），补充内置列表
+    # ---- 可选项开关（1.5.0 起：都在同一个条目里，不再一个模块一个条目）----
+    # 键缺失视为「开」，兼容 1.5.0 之前的多条目配置（迁移时会把值写进来）。
+    "camera_enabled": True,         # 摄像头：NVR 对讲 / 实时流 / 抓拍
+    "washer_enabled": True,         # 洗衣机：midealocal 程序控制
+    "presence_enabled": True,       # 爱快在场：路由器终端上下线判定
 }
 WWW_DIR = "/config/www/xiaomi"
 DEFAULT_AUDIO_ID = "1732418460076477549"
@@ -470,20 +475,19 @@ async def _conversation_poller(hass):
 
 
 def _get_config(hass):
-    """Merge all config entries (main + optional LLM entry) over defaults.
+    """Merge the single entry's data+options over the defaults.
 
-    Config is split across two independent UI entries on purpose; downstream
-    modules still see one flat dict. The LLM entry only contributes llm_*
-    keys, so it cannot accidentally override Subsonic/speaker settings.
+    1.5.0 起只有一个条目，LLM 与其它可选项都在同一份配置里；这里仍然按
+    DEFAULT_CONFIG 白名单过滤，避免把 `_entry_kind` 之类内部键混进运行时配置。
     """
     cfg = dict(DEFAULT_CONFIG)
     store = hass.data.get(DOMAIN, {})
     entry_cfg = store.get("config")
     if isinstance(entry_cfg, dict):
         cfg.update({k: v for k, v in entry_cfg.items() if k in DEFAULT_CONFIG and v not in (None, "")})
+    # 1.5.0 之前 LLM 在独立条目里；迁移没跑完时也别丢掉它。
     llm_cfg = store.get("llm_config")
     if isinstance(llm_cfg, dict):
-        # Only accept keys that belong to the LLM namespace.
         cfg.update({k: v for k, v in llm_cfg.items()
                     if k in DEFAULT_CONFIG and k.startswith("llm_") and v not in (None, "")})
     # salt is generated at runtime, never read from stored config (old entries
@@ -906,11 +910,10 @@ async def _handle_make_camera_clip(call: ServiceCall) -> dict:
 
 
 def _camera_ready(hass) -> bool:
-    """摄像头是否已配置：NVR 地址 + 账号 + 至少一路摄像头。"""
+    """摄像头是否启用：开关打开 + NVR 地址 + 账号 + 至少一路摄像头。"""
     from . import site_config
 
-    cfg = site_config.cam_talk(hass)
-    return bool(cfg.get("nvr_ws") and cfg.get("nvr_auth") and cfg.get("cam_ids"))
+    return bool(site_config.camera_enabled(hass))
 
 
 async def _setup_camera_services(hass) -> None:
@@ -1004,12 +1007,12 @@ async def _forward_presence_trackers(hass) -> None:
         return
     if hass.data[DOMAIN].get("_trackers_entry"):
         return
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        if _entry_kind(entry) != "main":
-            continue
-        await hass.config_entries.async_forward_entry_setups(entry, ["device_tracker"])
-        hass.data[DOMAIN]["_trackers_entry"] = entry.entry_id
+    entries = hass.config_entries.async_entries(DOMAIN)
+    entry = entries[0] if entries else None
+    if entry is None:
         return
+    await hass.config_entries.async_forward_entry_setups(entry, ["device_tracker"])
+    hass.data[DOMAIN]["_trackers_entry"] = entry.entry_id
 
 
 async def _reload_presence_trackers(hass) -> None:
@@ -1111,66 +1114,117 @@ def _has_local_platform(name):
     )
 
 
-async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
-    """Set up from a config entry (frontend config flow).
+async def _async_migrate_legacy_entries(hass, entry) -> None:
+    """把 1.5.0 之前的多个条目并入唯一条目，然后删掉旧条目。
 
-    每个条目对应一类配置：main（Subsonic/音箱/关键词，必需）、llm（AI 音乐
-    助手）、camera（摄像头）、washer（洗衣机）、presence（爱快在场）。
-    后四者都是可选的：没有条目时，对应的服务与 HTTP 端点不会注册
-    （摄像头/洗衣机还接受本机 local_site.py 作为等价来源；爱快在场只认条目）。
-    device_tracker 平台挂在主条目上，但只在在场判定启用后 forward 一次。
+    旧版每个可选项各自一个 entry（data 里带 `_entry_kind`）。这里把它们的
+    data/options 合并进保留条目的 options，并给没设过的开关补上 True——
+    否则「原本有摄像头条目」迁移完会变成关闭状态，等于悄悄停掉一个功能。
+    """
+    legacy = [
+        other for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id
+    ]
+    if not legacy:
+        return
+    merged = {**entry.data, **entry.options}
+    for other in legacy:
+        kind = _entry_kind(other)
+        data = {k: v for k, v in {**other.data, **other.options}.items() if k != "_entry_kind"}
+        merged.update(data)
+        if kind != "main":
+            merged.setdefault(kind + "_enabled", True)
+        _LOGGER.info("xiaomi_voice_bridge: 合并旧条目「%s」(%s)", other.title, kind)
+    hass.config_entries.async_update_entry(entry, options=merged)
+    hass.data.setdefault(DOMAIN, {})["config"] = {**entry.data, **merged}
+    for other in legacy:
+        hass.async_create_task(hass.config_entries.async_remove(other.entry_id))
+
+
+async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
+    """Set up the single config entry.
+
+    一个条目装下全部配置：点歌本体（必需）+ AI 音乐助手、摄像头、洗衣机、
+    爱快在场（可选，各有 `*_enabled` 开关）。关掉开关等于没配过：对应的服务
+    与 HTTP 端点都不注册（摄像头/洗衣机还接受本机 local_site.py 作为等价来源；
+    爱快在场只认开关）。device_tracker 平台只在在场判定启用后 forward 一次。
     """
     hass.data.setdefault(DOMAIN, {})
-    kind = _entry_kind(entry)
-    merged = {**entry.data, **entry.options}
-    if kind in ("llm", "camera", "washer", "presence"):
-        hass.data[DOMAIN][kind + "_config"] = merged
-    else:
-        hass.data[DOMAIN]["config"] = merged
+    if _entry_kind(entry) == "main":
+        await _async_migrate_legacy_entries(hass, entry)
+    hass.data[DOMAIN]["config"] = {**entry.data, **entry.options}
+    hass.data[DOMAIN]["_config_entry_id"] = entry.entry_id
     if not hass.services.has_service(DOMAIN, "play"):
         await async_setup(hass, {})
-    # 摄像头 / 洗衣机：服务与端点在「有配置」时才注册
-    if kind in ("main", "camera"):
-        await _setup_camera_services(hass)
-        if kind == "camera" and hass.is_running:
-            # 运行中新增的条目：HTTP 已就绪，立刻挂端点（启动路径走 STARTED 钩子）
-            await _setup_camera_endpoints(hass)
-    if kind in ("main", "washer"):
-        await _setup_washer_services(hass)
-    # 爱快在场：条目本身既是开关也是接口声明，没有条目就没有这项功能
-    if kind in ("main", "presence"):
-        await _setup_presence(hass)
-    # 家庭在场状态：device_tracker 平台（绑定到 HA 的 person）
-    # device_tracker.py 是部署侧模块，公开仓库不含它，缺失时跳过 forward。
-    if kind in ("main", "presence"):
-        await _forward_presence_trackers(hass)
+    await _apply_modules(hass, initial=True)
     entry.async_on_unload(entry.add_update_listener(async_update_listener))
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
-    kind = _entry_kind(entry)
-    key = "config" if kind == "main" else kind + "_config"
-    hass.data.get(DOMAIN, {}).pop(key, None)
-    if kind == "presence":
+def _washer_ready(hass) -> bool:
+    """洗衣机是否启用：开关打开 + 填了 midealocal device_id。"""
+    from . import site_config
+
+    return bool(site_config.washer_enabled(hass))
+
+
+async def _apply_modules(hass, initial: bool = False) -> None:
+    """按当前配置补齐或撤回各可选项（幂等）。"""
+    # 摄像头：服务 + 对讲/实时流端点（端点自带配置自检，关掉后返回 404）
+    if _camera_ready(hass):
+        await _setup_camera_services(hass)
+        if initial and hass.is_running:
+            # 运行中改配置：HTTP 已就绪，立刻挂端点（启动路径走 STARTED 钩子）
+            await _setup_camera_endpoints(hass)
+    else:
+        _teardown_camera_services(hass)
+    # 洗衣机
+    if _washer_ready(hass):
+        await _setup_washer_services(hass)
+    else:
+        _teardown_washer_service(hass)
+    # 爱快在场：开关既是能力开关，也是「我有这台路由器」的声明
+    if _presence_ready(hass):
+        await _setup_presence(hass)
+        await _forward_presence_trackers(hass)
+    else:
         await _unload_presence(hass)
         await _reload_presence_trackers(hass)
+
+
+def _teardown_camera_services(hass) -> None:
+    for service in ("list_camera_snaps", "make_camera_clip"):
+        if hass.services.has_service(DOMAIN, service):
+            hass.services.async_remove(DOMAIN, service)
+
+
+def _teardown_washer_service(hass) -> None:
+    from .washer import SERVICE_WASHER_START
+
+    if hass.services.has_service(DOMAIN, SERVICE_WASHER_START):
+        hass.services.async_remove(DOMAIN, SERVICE_WASHER_START)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
+    if hass.data.get(DOMAIN, {}).get("_config_entry_id") != entry.entry_id:
+        # 旧的多条目之一：配置已并入主条目，卸载它不该撤掉主条目注册的服务。
+        return True
+    hass.data.get(DOMAIN, {}).pop("config", None)
+    _teardown_camera_services(hass)
+    _teardown_washer_service(hass)
+    await _unload_presence(hass)
+    entry_id = hass.data.get(DOMAIN, {}).pop("_trackers_entry", None)
+    if entry_id:
+        try:
+            await hass.config_entries.async_forward_entry_unload(entry, "device_tracker")
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.debug("presence: 卸载 device_tracker 平台失败: %s", e)
     return True
 
 
 async def async_update_listener(hass: HomeAssistant, entry) -> None:
     hass.data.setdefault(DOMAIN, {})
-    kind = _entry_kind(entry)
-    merged = {**entry.data, **entry.options}
-    hass.data[DOMAIN]["config" if kind == "main" else kind + "_config"] = merged
-    # 条目选项改动后补齐/收回：摄像头、洗衣机的服务与端点按当前配置重新判定
-    if kind in ("main", "camera"):
-        await _setup_camera_services(hass)
-        if hass.is_running:
-            await _setup_camera_endpoints(hass)
-    if kind in ("main", "washer"):
-        await _setup_washer_services(hass)
-    # 在场判定：成员/窗口改了要立刻生效（重建追踪器实体、重启轮询）
-    if kind in ("main", "presence"):
-        await _setup_presence(hass)
-        await _reload_presence_trackers(hass)
+    hass.data[DOMAIN]["config"] = {**entry.data, **entry.options}
+    if _camera_ready(hass) and hass.is_running:
+        await _setup_camera_endpoints(hass)
+    await _apply_modules(hass)

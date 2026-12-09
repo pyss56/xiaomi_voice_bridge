@@ -1,17 +1,6 @@
 {
   "config": {
     "step": {
-      "user": {
-        "title": "Xiaomi Voice Bridge",
-        "description": "Choose which settings to configure.",
-        "menu_options": {
-          "main": "语音点歌（Subsonic / 音箱 / 关键词）",
-          "llm": "AI 音乐助手（LLM 开关与配置）",
-          "camera": "Camera (NVR / go2rtc, optional)",
-          "washer": "Washer (program control, optional)",
-          "presence": "iKuai presence (router-based, optional)"
-        }
-      },
       "main": {
         "title": "Xiaomi Voice Bridge 语音点歌",
         "description": "Configure Subsonic server and Xiaomi speakers for voice playback.",
@@ -97,6 +86,17 @@
   },
   "options": {
     "step": {
+      "init": {
+        "title": "配置",
+        "description": "选择要改的部分。点歌与音箱是主体；其余可选项关掉后不注册任何服务与端点。",
+        "menu_options": {
+          "main": "点歌与音箱（Subsonic / 音箱 / 关键词）",
+          "llm": "AI 音乐助手（LLM）",
+          "camera": "摄像头（NVR 对讲 / 实时流 / 抓拍）",
+          "washer": "洗衣机（程序控制）",
+          "presence": "爱快在场（路由器终端判定）"
+        }
+      },
       "main": {
         "title": "Xiaomi Voice Bridge 选项",
         "data": {
@@ -143,6 +143,7 @@
       "camera": {
         "title": "Camera options",
         "data": {
+          "camera_enabled": "启用摄像头",
           "nvr_api": "NVR base URL (e.g. http://192.168.1.10:9090)",
           "nvr_user": "NVR username",
           "nvr_password": "NVR password",
@@ -156,6 +157,7 @@
       "washer": {
         "title": "Washer options",
         "data": {
+          "washer_enabled": "启用洗衣机",
           "device_id": "midealocal device id (empty = first DB model found)",
           "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
         }
@@ -164,6 +166,7 @@
         "title": "iKuai presence options",
         "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token follow the selected iKuai entry.",
         "data": {
+          "presence_enabled": "启用爱快在场",
           "ikuai_source": "数据源：跟随哪个爱快集成条目（空 = 自动取第一个）",
           "ikuai_host": "iKuai base URL (e.g. https://192.168.1.1; empty = reuse ikuai_connect)",
           "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",

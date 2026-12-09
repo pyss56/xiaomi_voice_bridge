@@ -1,17 +1,6 @@
 {
   "config": {
     "step": {
-      "user": {
-        "title": "Xiaomi Voice Bridge",
-        "description": "选择要配置的条目。",
-        "menu_options": {
-          "main": "语音点歌（Subsonic / 音箱 / 关键词）",
-          "llm": "AI 音乐助手（LLM 开关与配置）",
-          "camera": "摄像头（NVR / go2rtc，可选）",
-          "washer": "洗衣机（程序控制，可选）",
-          "presence": "爱快在场（iKuai 路由器终端判定，可选）"
-        }
-      },
       "main": {
         "title": "Xiaomi Voice Bridge 语音点歌",
         "description": "配置 Subsonic 服务器与用于语音点歌的小爱音箱。",
@@ -97,6 +86,17 @@
   },
   "options": {
     "step": {
+      "init": {
+        "title": "配置",
+        "description": "选择要改的部分。点歌与音箱是主体；其余可选项关掉后不注册任何服务与端点。",
+        "menu_options": {
+          "main": "点歌与音箱（Subsonic / 音箱 / 关键词）",
+          "llm": "AI 音乐助手（LLM）",
+          "camera": "摄像头（NVR 对讲 / 实时流 / 抓拍）",
+          "washer": "洗衣机（程序控制）",
+          "presence": "爱快在场（路由器终端判定）"
+        }
+      },
       "main": {
         "title": "Xiaomi Voice Bridge 选项",
         "data": {
@@ -143,6 +143,7 @@
       "camera": {
         "title": "摄像头选项",
         "data": {
+          "camera_enabled": "启用摄像头",
           "nvr_api": "NVR 地址（如 http://192.168.1.10:9090）",
           "nvr_user": "NVR 用户名",
           "nvr_password": "NVR 密码",
@@ -156,6 +157,7 @@
       "washer": {
         "title": "洗衣机选项",
         "data": {
+          "washer_enabled": "启用洗衣机",
           "device_id": "midealocal 设备 id（留空则用第一台 DB 机型）",
           "program_entity": "默认程序 helper（如 input_select.washer_default_program，可留空）"
         }
@@ -164,6 +166,7 @@
         "title": "爱快在场选项",
         "description": "只在有爱快（iKuai）路由器时添加：本项只读爱快的终端在线快照与上下线记录（/api/v4.0/monitoring/clients-online、/api/v4.0/log/terminal-presence），没有替代数据源。不加这个条目，在场服务、HTTP 端点与轮询都不注册。地址/令牌留空即跟随所选爱快条目（默认复用 ikuai_connect 集成），不必重复填写。",
         "data": {
+          "presence_enabled": "启用爱快在场",
           "ikuai_source": "数据源：跟随哪个爱快集成条目（空 = 自动取第一个）",
           "ikuai_host": "爱快地址（如 https://192.168.1.1，留空复用 ikuai_connect）",
           "ikuai_token": "爱快 API 令牌（留空复用 ikuai_connect）",
