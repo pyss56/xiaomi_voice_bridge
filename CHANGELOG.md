@@ -3,6 +3,28 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-09 — 1.3.0
+
+Camera and washer become optional config entries; nothing is registered for
+hardware you do not have.
+
+- **Optional entries.** Besides 语音点歌 (main) and AI 音乐助手 (llm), the
+  integration now offers 摄像头 (camera) and 洗衣机 (washer) as their own
+  entries. Each stores only its own fields, and each is gated: without the
+  entry (and without a local `local_site.py`) the camera endpoints, the
+  `list_camera_snaps` / `make_camera_clip` services and `washer_start` are not
+  registered at all, instead of existing and failing at call time.
+- **`site_config.py`** resolves site values with a clear precedence: config
+  entry first, then the untracked `local_site.py` (still honoured so an
+  existing deployment keeps working without touching the UI), then nothing.
+  Empty entry fields no longer shadow working local values.
+- **Migration is free.** New entries prefill from `local_site.py` when present,
+  and the camera entry takes `短名=ID` / `短名=流名` lines, so moving off the
+  file is a matter of opening the form and pressing submit.
+- Entries added while HA is running take effect immediately: services and HTTP
+  endpoints are (re)evaluated in the update listener instead of waiting for a
+  restart.
+
 ## 2026-12-09 — 1.2.1
 
 Security fix: site-specific values that had been committed by mistake now live

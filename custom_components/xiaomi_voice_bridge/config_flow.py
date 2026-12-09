@@ -133,6 +133,71 @@ def _entry_kind(entry):
     return (entry.data or {}).get("_entry_kind", "main")
 
 
+def _camera_schema(current):
+    """Schema for the optional '摄像头' entry (NVR + go2rtc)."""
+    cur = current or {}
+    return vol.Schema({
+        vol.Optional("nvr_api", default=cur.get("nvr_api", "http://127.0.0.1:9090")): str,
+        vol.Optional("nvr_user", default=cur.get("nvr_user", "")): str,
+        vol.Optional("nvr_password", default=cur.get("nvr_password", "")): selector.selector(
+            {"text": {"type": "password"}}
+        ),
+        vol.Optional("cam_map", default=cur.get("cam_map", "")): selector.selector(
+            {"text": {"multiline": True}}
+        ),
+        vol.Optional("default_cam", default=cur.get("default_cam", "")): str,
+        vol.Optional("go2rtc_rtsp", default=cur.get("go2rtc_rtsp", "rtsp://127.0.0.1:8554/{cam}")): str,
+        vol.Optional("stream_map", default=cur.get("stream_map", "")): selector.selector(
+            {"text": {"multiline": True}}
+        ),
+        vol.Optional("ffmpeg_path", default=cur.get("ffmpeg_path", "/usr/bin/ffmpeg")): str,
+    })
+
+
+def _washer_schema(current):
+    """Schema for the optional '洗衣机' entry."""
+    cur = current or {}
+    return vol.Schema({
+        vol.Optional("device_id", default=str(cur.get("device_id") or "")): str,
+        vol.Optional("program_entity", default=cur.get("program_entity", "")): str,
+    })
+
+
+def _camera_defaults(hass):
+    """新建「摄像头」条目时，用本机 local_site.py 的值预填（存在时才填）。"""
+    try:
+        from . import site_config
+
+        talk = site_config.cam_talk(hass) or {}
+        live = site_config.cam_live(hass) or {}
+    except Exception:  # noqa: BLE001 - 预填失败就用空表单
+        return {}
+    auth = tuple(talk.get("nvr_auth") or ())
+    return {
+        "nvr_api": talk.get("nvr_api") or "http://127.0.0.1:9090",
+        "nvr_user": auth[0] if len(auth) >= 2 else "",
+        "nvr_password": auth[1] if len(auth) >= 2 else "",
+        "cam_map": site_config.dump_map(talk.get("cam_ids")),
+        "default_cam": talk.get("default_cam") or "",
+        "go2rtc_rtsp": live.get("rtsp") or "rtsp://127.0.0.1:8554/{cam}",
+        "stream_map": site_config.dump_map(live.get("streams")),
+        "ffmpeg_path": live.get("ffmpeg") or "/usr/bin/ffmpeg",
+    }
+
+
+def _washer_defaults(hass):
+    try:
+        from . import site_config
+
+        site = site_config.washer(hass) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+    return {
+        "device_id": str(site.get("device_id") or ""),
+        "program_entity": site.get("program_entity") or "",
+    }
+
+
 def _schema(hass, current, playlist_options=None):
     speaker_opts = _speaker_options(hass)
     valid_values = {o["value"] for o in speaker_opts}
@@ -218,13 +283,14 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return {_entry_kind(e) for e in self._async_current_entries()}
 
     async def async_step_user(self, user_input=None):
-        """Entry point: offer the two independent entries, allow at most one of each."""
+        """Entry point: main entry first, then a menu of the optional ones."""
         kinds = self._kinds()
-        if "main" in kinds and "llm" in kinds:
-            return self.async_abort(reason="already_configured")
         if "main" not in kinds:
             return await self.async_step_main(user_input)
-        return await self.async_step_llm(user_input)
+        options = [k for k in ("llm", "camera", "washer") if k not in kinds]
+        if not options:
+            return self.async_abort(reason="already_configured")
+        return self.async_show_menu(step_id="user", menu_options=options)
 
     async def async_step_main(self, user_input=None):
         """Main entry: Subsonic server, speakers and voice keywords."""
@@ -246,6 +312,28 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         data = {**user_input, "_entry_kind": "llm"}
         return self.async_create_entry(title="Xiaomi Voice Bridge · AI 音乐助手", data=data)
 
+    async def async_step_camera(self, user_input=None):
+        """Optional camera entry: NVR + go2rtc. 没有摄像头就不用添加这个条目。"""
+        if "camera" in self._kinds():
+            return self.async_abort(reason="already_configured")
+        if user_input is None:
+            return self.async_show_form(
+                step_id="camera", data_schema=_camera_schema(_camera_defaults(self.hass))
+            )
+        data = {**user_input, "_entry_kind": "camera"}
+        return self.async_create_entry(title="Xiaomi Voice Bridge · 摄像头", data=data)
+
+    async def async_step_washer(self, user_input=None):
+        """Optional washer entry: midealocal device id + default-program helper."""
+        if "washer" in self._kinds():
+            return self.async_abort(reason="already_configured")
+        if user_input is None:
+            return self.async_show_form(
+                step_id="washer", data_schema=_washer_schema(_washer_defaults(self.hass))
+            )
+        data = {**user_input, "_entry_kind": "washer"}
+        return self.async_create_entry(title="Xiaomi Voice Bridge · 洗衣机", data=data)
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry):
@@ -255,8 +343,13 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         """Route options to the right form based on which entry was opened."""
-        if _entry_kind(self.config_entry) == "llm":
+        kind = _entry_kind(self.config_entry)
+        if kind == "llm":
             return await self.async_step_llm(user_input)
+        if kind == "camera":
+            return await self.async_step_camera(user_input)
+        if kind == "washer":
+            return await self.async_step_washer(user_input)
         return await self.async_step_main(user_input)
 
     async def async_step_main(self, user_input=None):
@@ -270,4 +363,16 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
         if user_input is None:
             current = {**DEFAULT_CONFIG, **self.config_entry.data, **self.config_entry.options}
             return self.async_show_form(step_id="llm", data_schema=_llm_schema(current))
+        return self.async_create_entry(title="", data=user_input)
+
+    async def async_step_camera(self, user_input=None):
+        if user_input is None:
+            current = {**self.config_entry.data, **self.config_entry.options}
+            return self.async_show_form(step_id="camera", data_schema=_camera_schema(current))
+        return self.async_create_entry(title="", data=user_input)
+
+    async def async_step_washer(self, user_input=None):
+        if user_input is None:
+            current = {**self.config_entry.data, **self.config_entry.options}
+            return self.async_show_form(step_id="washer", data_schema=_washer_schema(current))
         return self.async_create_entry(title="", data=user_input)

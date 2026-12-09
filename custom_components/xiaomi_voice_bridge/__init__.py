@@ -735,15 +735,8 @@ def _speaker_for_trigger(hass, cfg, trigger_entity):
 _WWW = "/config/www"
 _SNAP_DIR = _WWW + "/snaps"
 _CLIP_DIR = _WWW + "/clips"
-# NVR 地址/账号与摄像头 ID 是站点私有信息，放在不随仓库发布的 local_site.py。
-try:  # pragma: no cover - deployment-side config
-    from .local_site import CAM_TALK as _CAM_SITE
-except ImportError:  # pragma: no cover
-    _CAM_SITE = None
-_CAM_SITE = _CAM_SITE or {}
-_NVR_API = _CAM_SITE.get("nvr_api") or "http://127.0.0.1:9090"
-_NVR_AUTH = tuple(_CAM_SITE.get("nvr_auth") or ())
-_CAM_IDS = _CAM_SITE.get("cam_ids") or {}
+# NVR 地址/账号与摄像头 ID 由「摄像头」条目（或本机 local_site.py）提供，
+# 见 site_config.cam_talk(hass)；未配置时相关服务不注册。
 
 
 def _snap_stamp(name: str) -> str:
@@ -794,9 +787,15 @@ async def _handle_make_camera_clip(call: ServiceCall) -> dict:
     stamp = _snap_stamp(snap)
     if not stamp:
         return {"ok": False, "error": "bad_snap"}
-    cam = (call.data.get("cam") or _CAM_SITE.get("default_cam") or "cam").strip()
-    if not _NVR_AUTH or not _CAM_IDS.get(cam):
-        return {"ok": False, "error": "nvr_not_configured"}  # 站点未配置 local_site.CAM_TALK
+    from . import site_config
+
+    site = site_config.cam_talk(call.hass)
+    nvr_api = site.get("nvr_api") or ""
+    nvr_auth = tuple(site.get("nvr_auth") or ())
+    cam_ids = site.get("cam_ids") or {}
+    cam = (call.data.get("cam") or site.get("default_cam") or "cam").strip()
+    if not (nvr_api and nvr_auth and cam_ids.get(cam)):
+        return {"ok": False, "error": "nvr_not_configured"}  # 未配置摄像头条目 / local_site.py
     seconds = max(4, min(int(call.data.get("seconds", 12)), 40))
 
     os.makedirs(_CLIP_DIR, exist_ok=True)
@@ -810,8 +809,8 @@ async def _handle_make_camera_clip(call: ServiceCall) -> dict:
     import base64
 
     def _api(path: str) -> str:
-        tok = base64.b64encode(("%s:%s" % _NVR_AUTH).encode()).decode()
-        req = urllib.request.Request(_NVR_API + path, headers={"Authorization": "Basic " + tok})
+        tok = base64.b64encode(("%s:%s" % nvr_auth).encode()).decode()
+        req = urllib.request.Request(nvr_api + path, headers={"Authorization": "Basic " + tok})
         return urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "replace")
 
     def _find_and_clip():
@@ -823,7 +822,7 @@ async def _handle_make_camera_clip(call: ServiceCall) -> dict:
         # 快照时间戳是本地时间（UTC+8），NVR API 用 UTC
         utc = local.replace(tzinfo=timezone(timedelta(hours=8))).astimezone(timezone.utc)
         q = utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-        cid = _CAM_IDS.get(cam) or ""
+        cid = cam_ids.get(cam) or ""
         # 查该时刻所在的录像（API 返回覆盖时间段的小时录像）
         try:
             data = json.loads(_api("/api/recordings?limit=8&camera_id=" + cid +
@@ -867,8 +866,8 @@ async def _handle_make_camera_clip(call: ServiceCall) -> dict:
 
         # 下载录像到临时文件（HA 容器与 NVR 同网段，127.0.0.1:9090 可达）
         tmp = out_path + ".src.mp4"
-        tok = base64.b64encode(("%s:%s" % _NVR_AUTH).encode()).decode()
-        req = urllib.request.Request(_NVR_API + "/api/recordings/" + str(rid) + "/download",
+        tok = base64.b64encode(("%s:%s" % nvr_auth).encode()).decode()
+        req = urllib.request.Request(nvr_api + "/api/recordings/" + str(rid) + "/download",
                                      headers={"Authorization": "Basic " + tok})
         with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
             while True:
@@ -904,6 +903,52 @@ async def _handle_make_camera_clip(call: ServiceCall) -> dict:
     return {"ok": True, "url": "/local/clips/" + out_name, "cached": False, "stamp": stamp}
 
 
+def _camera_ready(hass) -> bool:
+    """摄像头是否已配置：NVR 地址 + 账号 + 至少一路摄像头。"""
+    from . import site_config
+
+    cfg = site_config.cam_talk(hass)
+    return bool(cfg.get("nvr_ws") and cfg.get("nvr_auth") and cfg.get("cam_ids"))
+
+
+async def _setup_camera_services(hass) -> None:
+    """注册摄像头快照 / 切片服务（有配置才注册，幂等）。"""
+    if not _camera_ready(hass):
+        return
+    if not hass.services.has_service(DOMAIN, "list_camera_snaps"):
+        hass.services.async_register(
+            DOMAIN, "list_camera_snaps", _handle_list_camera_snaps,
+            supports_response=SupportsResponse.ONLY,
+        )
+    if not hass.services.has_service(DOMAIN, "make_camera_clip"):
+        hass.services.async_register(
+            DOMAIN, "make_camera_clip", _handle_make_camera_clip,
+            supports_response=SupportsResponse.ONLY,
+        )
+
+
+async def _setup_camera_endpoints(hass) -> None:
+    """挂对讲 WS 代理与实时流端点（模块内部再按配置自检）。"""
+    for mod, label in ((cam_intercom, "cam intercom proxy"), (cam_live, "cam live endpoint")):
+        if mod is None:
+            continue
+        try:
+            await mod.register(hass)
+        except Exception as e:  # noqa: BLE001 - one endpoint failing must not break setup
+            _LOGGER.warning("%s register failed: %s", label, e)
+
+
+async def _setup_washer_services(hass) -> None:
+    """注册洗衣机程序控制服务（有配置才注册）。"""
+    from . import site_config
+
+    if not site_config.washer(hass):
+        return
+    from . import washer
+
+    await washer.async_setup(hass)
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.data.setdefault(DOMAIN, {})
     # Services first, before any I/O: automations/scripts are validated against the
@@ -911,9 +956,6 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     # network work) before registering, a restart can raise "unknown action
     # xiaomi_voice_bridge.washer_start" repair issues for otherwise valid automations.
     #
-    # Washer program control: set program/temperature/spin, then press start.
-    from . import washer
-    await washer.async_setup(hass)
     # Music playback (service + LAN stream view) lives in a separate module.
     # Import lazily: by now this module is fully initialized, so music_player's
     # `from . import ...` cannot create a circular import.
@@ -950,17 +992,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             schema=MEDIA_CONTROL_SCHEMA,
             supports_response=SupportsResponse.OPTIONAL,
         )
-    # 摄像头事件快照 / 视频切片（控制台使用）
-    if not hass.services.has_service(DOMAIN, "list_camera_snaps"):
-        hass.services.async_register(
-            DOMAIN, "list_camera_snaps", _handle_list_camera_snaps,
-            supports_response=SupportsResponse.ONLY,
-        )
-    if not hass.services.has_service(DOMAIN, "make_camera_clip"):
-        hass.services.async_register(
-            DOMAIN, "make_camera_clip", _handle_make_camera_clip,
-            supports_response=SupportsResponse.ONLY,
-        )
+    # 摄像头事件快照 / 视频切片、洗衣机程序控制：由「摄像头」「洗衣机」条目
+    # （或本机 local_site.py）决定是否注册，见 async_setup_entry。
     # 家庭在场判定（爱快终端上下线记录）— 部署侧可选模块
     if presence is not None:
         await presence.async_setup_services(hass)
@@ -971,15 +1004,12 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         hass.data[DOMAIN]["_cam_talk_hook"] = True
 
         async def _register_cam_talk(_event):
-            for mod, label in ((cam_intercom, "cam intercom proxy"),
-                               (cam_live, "cam live endpoint"),
-                               (presence, "presence endpoint")):
-                if mod is None:
-                    continue  # 部署侧模块缺失，跳过
+            await _setup_camera_endpoints(hass)
+            if presence is not None:
                 try:
-                    await mod.register(hass)
-                except Exception as e:
-                    _LOGGER.warning("%s register failed: %s", label, e)
+                    await presence.register(hass)
+                except Exception as e:  # noqa: BLE001
+                    _LOGGER.warning("presence endpoint register failed: %s", e)
 
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _register_cam_talk)
     # Only now touch the persistent store (file I/O) — services are already visible.
@@ -1017,23 +1047,32 @@ def _has_local_platform(name):
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     """Set up from a config entry (frontend config flow).
 
-    Two independent UI entries are supported: the main one (Subsonic/speakers/
-    keywords) and an optional LLM one. Both feed one flat config via
-    _get_config, but only the main entry owns the device_tracker platform.
+    每个条目对应一类配置：main（Subsonic/音箱/关键词，必需）、llm（AI 音乐
+    助手）、camera（摄像头）、washer（洗衣机）。后三者都是可选的：没有条目、
+    也没有本机 local_site.py 时，对应的服务与 HTTP 端点不会注册。
+    只有主条目 forward device_tracker 平台。
     """
     hass.data.setdefault(DOMAIN, {})
     kind = _entry_kind(entry)
     merged = {**entry.data, **entry.options}
-    if kind == "llm":
-        hass.data[DOMAIN]["llm_config"] = merged
+    if kind in ("llm", "camera", "washer"):
+        hass.data[DOMAIN][kind + "_config"] = merged
     else:
         hass.data[DOMAIN]["config"] = merged
     if not hass.services.has_service(DOMAIN, "play"):
         await async_setup(hass, {})
+    # 摄像头 / 洗衣机：服务与端点在「有配置」时才注册
+    if kind in ("main", "camera"):
+        await _setup_camera_services(hass)
+        if kind == "camera" and hass.is_running:
+            # 运行中新增的条目：HTTP 已就绪，立刻挂端点（启动路径走 STARTED 钩子）
+            await _setup_camera_endpoints(hass)
+    if kind in ("main", "washer"):
+        await _setup_washer_services(hass)
     # 家庭在场状态：device_tracker 平台（绑定到 HA 的 person）
-    # 只由主条目 forward；LLM 条目复用同一批实体，不能重复建立。
+    # 只由主条目 forward；其它条目复用同一批实体，不能重复建立。
     # device_tracker.py 是部署侧模块，公开仓库不含它，缺失时跳过 forward。
-    if kind != "llm" and _has_local_platform("device_tracker"):
+    if kind == "main" and _has_local_platform("device_tracker"):
         await hass.config_entries.async_forward_entry_setups(entry, ["device_tracker"])
     entry.async_on_unload(entry.add_update_listener(async_update_listener))
     return True
@@ -1041,7 +1080,8 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     kind = _entry_kind(entry)
-    hass.data.get(DOMAIN, {}).pop("llm_config" if kind == "llm" else "config", None)
+    key = "config" if kind == "main" else kind + "_config"
+    hass.data.get(DOMAIN, {}).pop(key, None)
     return True
 
 
@@ -1049,4 +1089,11 @@ async def async_update_listener(hass: HomeAssistant, entry) -> None:
     hass.data.setdefault(DOMAIN, {})
     kind = _entry_kind(entry)
     merged = {**entry.data, **entry.options}
-    hass.data[DOMAIN]["llm_config" if kind == "llm" else "config"] = merged
+    hass.data[DOMAIN]["config" if kind == "main" else kind + "_config"] = merged
+    # 条目选项改动后补齐/收回：摄像头、洗衣机的服务与端点按当前配置重新判定
+    if kind in ("main", "camera"):
+        await _setup_camera_services(hass)
+        if hass.is_running:
+            await _setup_camera_endpoints(hass)
+    if kind in ("main", "washer"):
+        await _setup_washer_services(hass)

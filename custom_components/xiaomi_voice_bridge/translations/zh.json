@@ -6,7 +6,9 @@
         "description": "选择要配置的条目。",
         "menu_options": {
           "main": "语音点歌（Subsonic / 音箱 / 关键词）",
-          "llm": "AI 音乐助手（LLM 开关与配置）"
+          "llm": "AI 音乐助手（LLM 开关与配置）",
+          "camera": "摄像头（NVR / go2rtc，可选）",
+          "washer": "洗衣机（程序控制，可选）"
         }
       },
       "main": {
@@ -51,10 +53,32 @@
           "llm_timeout_sec": "请求超时秒数",
           "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）"
         }
+      },
+      "camera": {
+        "title": "摄像头（可选）",
+        "description": "只有家里有 NVR + go2rtc 才需要添加。不添加这个条目时，摄像头对讲、实时流、抓拍切片都不会注册。",
+        "data": {
+          "nvr_api": "NVR 地址（如 http://192.168.1.10:9090）",
+          "nvr_user": "NVR 用户名",
+          "nvr_password": "NVR 密码",
+          "cam_map": "摄像头映射（每行 短名=NVR 摄像头 ID）",
+          "default_cam": "默认摄像头短名（留空取第一个）",
+          "go2rtc_rtsp": "go2rtc RTSP 模板（{cam} 会替换成流名）",
+          "stream_map": "流映射（每行 短名=go2rtc 流名）",
+          "ffmpeg_path": "ffmpeg 路径"
+        }
+      },
+      "washer": {
+        "title": "洗衣机（可选）",
+        "description": "只有接了美的 midealocal（DB 机型）才需要添加。不添加这个条目时，washer_start 服务不会注册。",
+        "data": {
+          "device_id": "midealocal 设备 id（留空则用第一台 DB 机型）",
+          "program_entity": "默认程序 helper（如 input_select.washer_default_program，可留空）"
+        }
       }
     },
     "abort": {
-      "already_configured": "主配置与 AI 音乐助手条目都已存在，无需重复添加。",
+      "already_configured": "该条目已存在，无需重复添加。",
       "single_instance_allowed": "只允许配置一个 Xiaomi Voice Bridge 实例。"
     }
   },
@@ -100,6 +124,26 @@
           "llm_model": "模型名（default 跟随 HA AI 助手）",
           "llm_timeout_sec": "请求超时秒数",
           "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）"
+        }
+      },
+      "camera": {
+        "title": "摄像头选项",
+        "data": {
+          "nvr_api": "NVR 地址（如 http://192.168.1.10:9090）",
+          "nvr_user": "NVR 用户名",
+          "nvr_password": "NVR 密码",
+          "cam_map": "摄像头映射（每行 短名=NVR 摄像头 ID）",
+          "default_cam": "默认摄像头短名（留空取第一个）",
+          "go2rtc_rtsp": "go2rtc RTSP 模板（{cam} 会替换成流名）",
+          "stream_map": "流映射（每行 短名=go2rtc 流名）",
+          "ffmpeg_path": "ffmpeg 路径"
+        }
+      },
+      "washer": {
+        "title": "洗衣机选项",
+        "data": {
+          "device_id": "midealocal 设备 id（留空则用第一台 DB 机型）",
+          "program_entity": "默认程序 helper（如 input_select.washer_default_program，可留空）"
         }
       }
     }

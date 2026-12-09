@@ -33,30 +33,26 @@ PATH = "/api/xiaomi_voice_bridge/cam_live"
 JPEG_SOI = b"\xff\xd8"
 JPEG_EOI = b"\xff\xd9"
 
-# go2rtc 的地址、ffmpeg 路径、流名映射都是站点私有信息，放在不随仓库发布的
-# local_site.py；该文件不存在时本模块整体不启用（端点不挂）。
-try:  # pragma: no cover - deployment-side config
-    from .local_site import CAM_LIVE
-except ImportError:  # pragma: no cover
-    CAM_LIVE = None
-
-_CFG = CAM_LIVE or {}
-# 前端短名 -> go2rtc 流名
-GO2RTC_STREAMS = _CFG.get("streams") or {}
-GO2RTC_RTSP = _CFG.get("rtsp") or "rtsp://127.0.0.1:8554/{cam}"
-FFMPEG = _CFG.get("ffmpeg") or "/usr/bin/ffmpeg"
-DEFAULT_CAM = _CFG.get("default_cam") or next(iter(GO2RTC_STREAMS), "cam")
-
 
 class LiveManager:
-    """按摄像头维护 ffmpeg 转码进程。"""
+    """按摄像头维护 ffmpeg 转码进程。
+
+    go2rtc 地址、ffmpeg 路径与流名映射由 site_config.cam_live(hass) 提供
+    （「摄像头」条目优先，其次本机 local_site.py）；全都没有时 register()
+    不会挂端点。
+    """
 
     # 客户端断开后保留转码进程的秒数。
     # 前端每 10 秒轮询重绘一次卡片 DOM，会让 <img> 重连一次；保留进程可以避免
     # 每次重连都重新拉 RTSP 起 ffmpeg（要 1~2 秒才有画面）。
     IDLE_TIMEOUT = 30
 
-    def __init__(self) -> None:
+    def __init__(self, cfg: dict) -> None:
+        self.cfg = cfg or {}
+        self.streams = self.cfg.get("streams") or {}
+        self.rtsp = self.cfg.get("rtsp") or "rtsp://127.0.0.1:8554/{cam}"
+        self.ffmpeg = self.cfg.get("ffmpeg") or "/usr/bin/ffmpeg"
+        self.default_cam = self.cfg.get("default_cam") or next(iter(self.streams), "cam")
         self._procs: dict[str, asyncio.subprocess.Process] = {}
         self._watch: dict[str, asyncio.Task] = {}
         # 每路摄像头的当前客户端连接数；归零后才启动保活计时
@@ -80,7 +76,7 @@ class LiveManager:
 
     async def ensure(self, cam: str) -> asyncio.subprocess.Process:
         """确保该摄像头的 ffmpeg 转码进程在跑，返回进程对象。"""
-        key = GO2RTC_STREAMS.get(cam)
+        key = self.streams.get(cam)
         if not key:
             raise ValueError(f"unknown camera {cam}")
 
@@ -90,9 +86,9 @@ class LiveManager:
             return proc
 
         cmd = [
-            FFMPEG, "-hide_banner", "-loglevel", "error",
+            self.ffmpeg, "-hide_banner", "-loglevel", "error",
             "-rtsp_transport", "tcp",
-            "-i", GO2RTC_RTSP.format(cam=key),
+            "-i", self.rtsp.format(cam=key),
             "-q:v", "6",
             "-f", "mjpeg",
             "-",
@@ -164,22 +160,26 @@ class LiveManager:
 
 async def register(hass):
     """把实时流 HTTP 端点挂到 HA 的 aiohttp app（幂等）。"""
-    if not GO2RTC_STREAMS:
-        _LOGGER.debug("cam_live: local_site.CAM_LIVE 未配置，跳过实时流端点")
+    from . import site_config
+
+    cfg = site_config.cam_live(hass)
+    if not (cfg.get("streams") or {}):
+        # 没有配置摄像头（既没有「摄像头」条目，也没有 local_site.py）：不挂端点
+        _LOGGER.debug("cam_live: 未配置摄像头，跳过实时流端点")
         return
     app = hass.http.app
     holder = hass.data.setdefault(DOMAIN, {})
     if holder.get("_cam_live_route"):
         return
 
-    manager = LiveManager()
+    manager = LiveManager(cfg)
     holder["_cam_live_manager"] = manager
 
     from aiohttp import web
 
     async def handler(request: web.Request) -> web.StreamResponse:
-        cam = request.query.get("cam") or DEFAULT_CAM
-        if cam not in GO2RTC_STREAMS:
+        cam = request.query.get("cam") or manager.default_cam
+        if cam not in manager.streams:
             raise web.HTTPBadRequest(text=f"unknown camera {cam}")
 
         try:

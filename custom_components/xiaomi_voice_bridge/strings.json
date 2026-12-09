@@ -6,7 +6,9 @@
         "description": "Choose which settings to configure.",
         "menu_options": {
           "main": "语音点歌（Subsonic / 音箱 / 关键词）",
-          "llm": "AI 音乐助手（LLM 开关与配置）"
+          "llm": "AI 音乐助手（LLM 开关与配置）",
+          "camera": "Camera (NVR / go2rtc, optional)",
+          "washer": "Washer (program control, optional)"
         }
       },
       "main": {
@@ -51,10 +53,32 @@
           "llm_timeout_sec": "请求超时秒数",
           "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）"
         }
+      },
+      "camera": {
+        "title": "Camera (optional)",
+        "description": "Add only if you run an NVR + go2rtc. Without this entry the intercom proxy, live stream and snapshot/clip services are not registered.",
+        "data": {
+          "nvr_api": "NVR base URL (e.g. http://192.168.1.10:9090)",
+          "nvr_user": "NVR username",
+          "nvr_password": "NVR password",
+          "cam_map": "Camera map (one per line: short_name=NVR camera id)",
+          "default_cam": "Default camera short name (empty = first)",
+          "go2rtc_rtsp": "go2rtc RTSP template ({cam} is replaced by the stream name)",
+          "stream_map": "Stream map (one per line: short_name=go2rtc stream)",
+          "ffmpeg_path": "ffmpeg path"
+        }
+      },
+      "washer": {
+        "title": "Washer (optional)",
+        "description": "Add only if you have a Midea midealocal (DB model) appliance. Without this entry the washer_start service is not registered.",
+        "data": {
+          "device_id": "midealocal device id (empty = first DB model found)",
+          "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
+        }
       }
     },
     "abort": {
-      "already_configured": "主配置与 AI 音乐助手条目都已存在，无需重复添加。",
+      "already_configured": "This entry already exists.",
       "single_instance_allowed": "Only one Xiaomi Voice Bridge instance is allowed."
     }
   },
@@ -100,6 +124,26 @@
           "llm_model": "模型名（default 跟随 HA AI 助手）",
           "llm_timeout_sec": "请求超时秒数",
           "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）"
+        }
+      },
+      "camera": {
+        "title": "Camera options",
+        "data": {
+          "nvr_api": "NVR base URL (e.g. http://192.168.1.10:9090)",
+          "nvr_user": "NVR username",
+          "nvr_password": "NVR password",
+          "cam_map": "Camera map (one per line: short_name=NVR camera id)",
+          "default_cam": "Default camera short name (empty = first)",
+          "go2rtc_rtsp": "go2rtc RTSP template ({cam} is replaced by the stream name)",
+          "stream_map": "Stream map (one per line: short_name=go2rtc stream)",
+          "ffmpeg_path": "ffmpeg path"
+        }
+      },
+      "washer": {
+        "title": "Washer options",
+        "data": {
+          "device_id": "midealocal device id (empty = first DB model found)",
+          "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
         }
       }
     }

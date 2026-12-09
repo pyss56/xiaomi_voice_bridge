@@ -6,7 +6,9 @@
         "description": "Choose which settings to configure.",
         "menu_options": {
           "main": "Voice playback (Subsonic / speakers / keywords)",
-          "llm": "AI music assistant (LLM switches & endpoint)"
+          "llm": "AI music assistant (LLM switches & endpoint)",
+          "camera": "Camera (NVR / go2rtc, optional)",
+          "washer": "Washer (program control, optional)"
         }
       },
       "main": {
@@ -51,10 +53,32 @@
           "llm_timeout_sec": "Request timeout in seconds",
           "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)"
         }
+      },
+      "camera": {
+        "title": "Camera (optional)",
+        "description": "Add only if you run an NVR + go2rtc. Without this entry the intercom proxy, live stream and snapshot/clip services are not registered.",
+        "data": {
+          "nvr_api": "NVR base URL (e.g. http://192.168.1.10:9090)",
+          "nvr_user": "NVR username",
+          "nvr_password": "NVR password",
+          "cam_map": "Camera map (one per line: short_name=NVR camera id)",
+          "default_cam": "Default camera short name (empty = first)",
+          "go2rtc_rtsp": "go2rtc RTSP template ({cam} is replaced by the stream name)",
+          "stream_map": "Stream map (one per line: short_name=go2rtc stream)",
+          "ffmpeg_path": "ffmpeg path"
+        }
+      },
+      "washer": {
+        "title": "Washer (optional)",
+        "description": "Add only if you have a Midea midealocal (DB model) appliance. Without this entry the washer_start service is not registered.",
+        "data": {
+          "device_id": "midealocal device id (empty = first DB model found)",
+          "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
+        }
       }
     },
     "abort": {
-      "already_configured": "Both the main and AI music assistant entries already exist.",
+      "already_configured": "This entry already exists.",
       "single_instance_allowed": "Only one Xiaomi Voice Bridge instance is allowed."
     }
   },
@@ -100,6 +124,26 @@
           "llm_model": "Model name (default = follow HA AI assistant)",
           "llm_timeout_sec": "Request timeout in seconds",
           "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)"
+        }
+      },
+      "camera": {
+        "title": "Camera options",
+        "data": {
+          "nvr_api": "NVR base URL (e.g. http://192.168.1.10:9090)",
+          "nvr_user": "NVR username",
+          "nvr_password": "NVR password",
+          "cam_map": "Camera map (one per line: short_name=NVR camera id)",
+          "default_cam": "Default camera short name (empty = first)",
+          "go2rtc_rtsp": "go2rtc RTSP template ({cam} is replaced by the stream name)",
+          "stream_map": "Stream map (one per line: short_name=go2rtc stream)",
+          "ffmpeg_path": "ffmpeg path"
+        }
+      },
+      "washer": {
+        "title": "Washer options",
+        "data": {
+          "device_id": "midealocal device id (empty = first DB model found)",
+          "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
         }
       }
     }

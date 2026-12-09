@@ -19,13 +19,6 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "xiaomi_voice_bridge"   # 与 __init__.py 保持一致，避免循环导入
 
-# NVR 地址 / 账号 / 摄像头 ID 属于站点私有信息，放在不随仓库发布的
-# local_site.py 里；该文件不存在时本模块整体不启用（端点不挂）。
-try:  # pragma: no cover - deployment-side config
-    from .local_site import CAM_TALK
-except ImportError:  # pragma: no cover
-    CAM_TALK = None
-
 PATH = "/api/xiaomi_voice_bridge/cam_talk"
 
 
@@ -33,18 +26,22 @@ async def register(hass):
     """把 WS 代理挂到 HA 的 aiohttp app（幂等）。
     幂等标记放在 hass.data 里，不去改 aiohttp 路由对象的属性
     （aiohttp 的 Resource/RouteDef 用 __slots__，赋值会抛 can't set attribute）。"""
-    if not CAM_TALK:
-        _LOGGER.debug("cam_talk: local_site.CAM_TALK 未配置，跳过错讲代理")
+    from . import site_config
+
+    cfg = site_config.cam_talk(hass)
+    cam_ids = cfg.get("cam_ids") or {}
+    nvr_auth = tuple(cfg.get("nvr_auth") or ())
+    ws_template = cfg.get("nvr_ws") or ""
+    if not (cam_ids and nvr_auth and ws_template):
+        # 没有配置摄像头（既没有「摄像头」条目，也没有 local_site.py）：不挂端点
+        _LOGGER.debug("cam_talk: 未配置摄像头，跳过对讲代理")
         return
     app = hass.http.app
     holder = hass.data.setdefault(DOMAIN, {})
     if holder.get("_cam_talk_route"):
         return
 
-    cam_ids = CAM_TALK.get("cam_ids") or {}
-    default_cam = CAM_TALK.get("default_cam") or next(iter(cam_ids), "")
-    ws_template = CAM_TALK.get("nvr_ws") or ""
-    nvr_auth = tuple(CAM_TALK.get("nvr_auth") or ())
+    default_cam = cfg.get("default_cam") or next(iter(cam_ids), "")
 
     async def handler(request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=25, autoping=True)
