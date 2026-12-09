@@ -2,6 +2,7 @@
 import hashlib
 import json
 import logging
+import os
 import urllib.parse
 import voluptuous as vol
 
@@ -163,6 +164,35 @@ def _washer_schema(current):
     })
 
 
+def _presence_module_present():
+    """presence 模块是否随本次部署存在。
+
+    这个模块只对接爱快（iKuai），且不在公开仓库里；文件不存在时菜单里
+    不出现这一项——装了插件却没这个模块的用户不会看到半残的入口。
+    """
+    return os.path.isfile(os.path.join(os.path.dirname(__file__), "presence.py"))
+
+
+def _presence_schema(current):
+    """Schema for the optional '爱快在场' entry."""
+    cur = current or {}
+    try:
+        minutes = float(cur.get("home_window_min") or 10)
+    except (TypeError, ValueError):
+        minutes = 10.0
+    return vol.Schema({
+        vol.Optional("ikuai_host", default=str(cur.get("ikuai_host") or "")): str,
+        vol.Optional("ikuai_token", default=str(cur.get("ikuai_token") or "")): selector.selector(
+            {"text": {"type": "password"}}
+        ),
+        vol.Optional("home_window_min", default=minutes):
+            vol.All(vol.Coerce(float), vol.Range(min=1, max=120)),
+        vol.Optional("members", default=str(cur.get("members") or "")): selector.selector(
+            {"text": {"multiline": True}}
+        ),
+    })
+
+
 def _camera_defaults(hass):
     """新建「摄像头」条目时，用本机 local_site.py 的值预填（存在时才填）。"""
     try:
@@ -196,6 +226,31 @@ def _washer_defaults(hass):
         "device_id": str(site.get("device_id") or ""),
         "program_entity": site.get("program_entity") or "",
     }
+
+
+def _presence_defaults(hass):
+    """新建「爱快在场」条目时预填：本机 local_site 的成员 + 爱快地址。"""
+    out = {"ikuai_host": "", "ikuai_token": "", "home_window_min": 10.0, "members": ""}
+    try:
+        from . import site_config
+
+        site = site_config.presence(hass) or {}
+        out["members"] = site_config.dump_members(site.get("members"))
+        out["ikuai_host"] = site.get("host") or ""
+        out["ikuai_token"] = site.get("token") or ""
+        out["home_window_min"] = round(float(site.get("home_window") or 600) / 60, 1)
+    except Exception:  # noqa: BLE001 - 预填失败就用空表单
+        pass
+    if not out["ikuai_host"]:
+        # 装了 ikuai_connect 的话把地址带过来，令牌留空即可复用它
+        try:
+            for entry in hass.config_entries.async_entries("ikuai_connect"):
+                out["ikuai_host"] = str((entry.data or {}).get("host") or "")
+                if out["ikuai_host"]:
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+    return out
 
 
 def _schema(hass, current, playlist_options=None):
@@ -287,7 +342,9 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         kinds = self._kinds()
         if "main" not in kinds:
             return await self.async_step_main(user_input)
-        options = [k for k in ("llm", "camera", "washer") if k not in kinds]
+        options = [k for k in ("llm", "camera", "washer", "presence") if k not in kinds]
+        if not _presence_module_present():
+            options = [k for k in options if k != "presence"]
         if not options:
             return self.async_abort(reason="already_configured")
         return self.async_show_menu(step_id="user", menu_options=options)
@@ -334,6 +391,21 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         data = {**user_input, "_entry_kind": "washer"}
         return self.async_create_entry(title="Xiaomi Voice Bridge · 洗衣机", data=data)
 
+    async def async_step_presence(self, user_input=None):
+        """Optional iKuai presence entry: router credentials + member/device map.
+
+        没有爱快路由器就不要加这个条目：这项功能只读爱快的终端上下线接口，
+        没有替代数据源；不加条目时在场相关的服务、端点、轮询一概不注册。
+        """
+        if "presence" in self._kinds():
+            return self.async_abort(reason="already_configured")
+        if user_input is None:
+            return self.async_show_form(
+                step_id="presence", data_schema=_presence_schema(_presence_defaults(self.hass))
+            )
+        data = {**user_input, "_entry_kind": "presence"}
+        return self.async_create_entry(title="Xiaomi Voice Bridge · 爱快在场", data=data)
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry):
@@ -350,6 +422,8 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
             return await self.async_step_camera(user_input)
         if kind == "washer":
             return await self.async_step_washer(user_input)
+        if kind == "presence":
+            return await self.async_step_presence(user_input)
         return await self.async_step_main(user_input)
 
     async def async_step_main(self, user_input=None):
@@ -375,4 +449,10 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
         if user_input is None:
             current = {**self.config_entry.data, **self.config_entry.options}
             return self.async_show_form(step_id="washer", data_schema=_washer_schema(current))
+        return self.async_create_entry(title="", data=user_input)
+
+    async def async_step_presence(self, user_input=None):
+        if user_input is None:
+            current = {**self.config_entry.data, **self.config_entry.options}
+            return self.async_show_form(step_id="presence", data_schema=_presence_schema(current))
         return self.async_create_entry(title="", data=user_input)

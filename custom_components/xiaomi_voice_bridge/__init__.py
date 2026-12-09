@@ -949,6 +949,79 @@ async def _setup_washer_services(hass) -> None:
     await washer.async_setup(hass)
 
 
+# ---- 爱快（iKuai）在场判定 -------------------------------------------------
+# 只对接爱快路由器的终端上下线接口，没有替代数据源；因此和摄像头/洗衣机一样
+# 由条目决定是否启用：没条目（也没 local_site.PRESENCE）就什么都不注册。
+
+
+def _presence_ready(hass) -> bool:
+    """在场判定是否已配置（有成员才算）。"""
+    if presence is None:
+        return False
+    try:
+        from . import site_config
+
+        return site_config.presence_enabled(hass)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _setup_presence(hass) -> None:
+    """按当前配置注册在场服务、挂端点、起轮询（幂等）。"""
+    if not _presence_ready(hass):
+        return
+    await presence.async_setup_services(hass)
+    manager = presence.get_manager(hass)
+    manager.reload_config()
+    if hass.is_running:
+        try:
+            await presence.register(hass)
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.warning("presence endpoint register failed: %s", e)
+    if not hass.data[DOMAIN].get("_presence_task"):
+        hass.data[DOMAIN]["_presence_task"] = hass.async_create_background_task(
+            presence.async_presence_poller(hass), "xiaomi_voice_bridge_presence_poller"
+        )
+
+
+async def _unload_presence(hass) -> None:
+    """条目删除 / 配置清空：停轮询、撤服务。"""
+    task = hass.data.get(DOMAIN, {}).pop("_presence_task", None)
+    if task is not None:
+        try:
+            task.cancel()
+        except Exception:  # noqa: BLE001
+            pass
+    if presence is not None:
+        await presence.async_unsetup(hass)
+
+
+async def _forward_presence_trackers(hass) -> None:
+    """把 device_tracker 平台挂到主条目上（只在已配置且未挂过时）。"""
+    if not (_presence_ready(hass) and _has_local_platform("device_tracker")):
+        return
+    if hass.data[DOMAIN].get("_trackers_entry"):
+        return
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if _entry_kind(entry) != "main":
+            continue
+        await hass.config_entries.async_forward_entry_setups(entry, ["device_tracker"])
+        hass.data[DOMAIN]["_trackers_entry"] = entry.entry_id
+        return
+
+
+async def _reload_presence_trackers(hass) -> None:
+    """成员变了以后重建追踪器实体（否则要等 HA 重启才生效）。"""
+    entry_id = hass.data.get(DOMAIN, {}).pop("_trackers_entry", None)
+    entry = hass.config_entries.async_get_entry(entry_id) if entry_id else None
+    if entry is not None:
+        try:
+            await hass.config_entries.async_forward_entry_unload(entry, "device_tracker")
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.debug("presence: 卸载 device_tracker 平台失败: %s", e)
+    await _forward_presence_trackers(hass)
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.data.setdefault(DOMAIN, {})
     # Services first, before any I/O: automations/scripts are validated against the
@@ -992,11 +1065,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             schema=MEDIA_CONTROL_SCHEMA,
             supports_response=SupportsResponse.OPTIONAL,
         )
-    # 摄像头事件快照 / 视频切片、洗衣机程序控制：由「摄像头」「洗衣机」条目
-    # （或本机 local_site.py）决定是否注册，见 async_setup_entry。
-    # 家庭在场判定（爱快终端上下线记录）— 部署侧可选模块
-    if presence is not None:
-        await presence.async_setup_services(hass)
+    # 摄像头事件快照 / 视频切片、洗衣机程序控制、爱快在场判定：都由「摄像头」
+    # 「洗衣机」「爱快在场」条目（或本机 local_site.py）决定是否注册，
+    # 见 async_setup_entry。
+    # 爱快在场：配置好了就注册服务；端点等 HA HTTP 起来后再挂（下面是 STARTED 钩子）
+    await _setup_presence(hass)
     # 摄像头对讲 WS 代理 / 实时流 HTTP 端点：等 HA HTTP 起来后再挂路由
     # （同源自 /api/*，HTTPS 复用反代）
     from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
@@ -1005,20 +1078,12 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
         async def _register_cam_talk(_event):
             await _setup_camera_endpoints(hass)
-            if presence is not None:
-                try:
-                    await presence.register(hass)
-                except Exception as e:  # noqa: BLE001
-                    _LOGGER.warning("presence endpoint register failed: %s", e)
+            # 在场端点同样等 HTTP 就绪；配置没启用的不挂（handler 里也会再判一次）
+            await _setup_presence(hass)
 
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _register_cam_talk)
     # Only now touch the persistent store (file I/O) — services are already visible.
     await _load_state(hass)
-    # 家庭在场状态：后台轮询爱快上下线记录，驱动 device_tracker 与 person 状态。
-    if presence is not None and not hass.data[DOMAIN].get("_presence_task"):
-        hass.data[DOMAIN]["_presence_task"] = hass.async_create_background_task(
-            presence.async_presence_poller(hass), "xiaomi_voice_bridge_presence_poller"
-        )
     # Start the lightweight conversation poller once per HA run.
     # Use a background task so HA's bootstrap does not wait on this long-lived loop.
     if not hass.data[DOMAIN].get("_poll_task"):
@@ -1048,14 +1113,15 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     """Set up from a config entry (frontend config flow).
 
     每个条目对应一类配置：main（Subsonic/音箱/关键词，必需）、llm（AI 音乐
-    助手）、camera（摄像头）、washer（洗衣机）。后三者都是可选的：没有条目、
-    也没有本机 local_site.py 时，对应的服务与 HTTP 端点不会注册。
-    只有主条目 forward device_tracker 平台。
+    助手）、camera（摄像头）、washer（洗衣机）、presence（爱快在场）。
+    后四者都是可选的：没有条目时，对应的服务与 HTTP 端点不会注册
+    （摄像头/洗衣机还接受本机 local_site.py 作为等价来源；爱快在场只认条目）。
+    device_tracker 平台挂在主条目上，但只在在场判定启用后 forward 一次。
     """
     hass.data.setdefault(DOMAIN, {})
     kind = _entry_kind(entry)
     merged = {**entry.data, **entry.options}
-    if kind in ("llm", "camera", "washer"):
+    if kind in ("llm", "camera", "washer", "presence"):
         hass.data[DOMAIN][kind + "_config"] = merged
     else:
         hass.data[DOMAIN]["config"] = merged
@@ -1069,11 +1135,13 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
             await _setup_camera_endpoints(hass)
     if kind in ("main", "washer"):
         await _setup_washer_services(hass)
+    # 爱快在场：条目本身既是开关也是接口声明，没有条目就没有这项功能
+    if kind in ("main", "presence"):
+        await _setup_presence(hass)
     # 家庭在场状态：device_tracker 平台（绑定到 HA 的 person）
-    # 只由主条目 forward；其它条目复用同一批实体，不能重复建立。
     # device_tracker.py 是部署侧模块，公开仓库不含它，缺失时跳过 forward。
-    if kind == "main" and _has_local_platform("device_tracker"):
-        await hass.config_entries.async_forward_entry_setups(entry, ["device_tracker"])
+    if kind in ("main", "presence"):
+        await _forward_presence_trackers(hass)
     entry.async_on_unload(entry.add_update_listener(async_update_listener))
     return True
 
@@ -1082,6 +1150,9 @@ async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     kind = _entry_kind(entry)
     key = "config" if kind == "main" else kind + "_config"
     hass.data.get(DOMAIN, {}).pop(key, None)
+    if kind == "presence":
+        await _unload_presence(hass)
+        await _reload_presence_trackers(hass)
     return True
 
 
@@ -1097,3 +1168,7 @@ async def async_update_listener(hass: HomeAssistant, entry) -> None:
             await _setup_camera_endpoints(hass)
     if kind in ("main", "washer"):
         await _setup_washer_services(hass)
+    # 在场判定：成员/窗口改了要立刻生效（重建追踪器实体、重启轮询）
+    if kind in ("main", "presence"):
+        await _setup_presence(hass)
+        await _reload_presence_trackers(hass)

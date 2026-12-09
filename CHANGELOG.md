@@ -3,6 +3,33 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-09 — 1.4.0
+
+Presence joins the entry-gated family, and the entry says out loud that it is
+iKuai-specific.
+
+- **Presence is now a config entry** (`_entry_kind=presence`, 爱快在场). Before,
+  presence was "on" for anyone whose deployment happened to include
+  `presence.py`: a 30s poller started at every boot with no way to switch it off
+  from the UI. Now the entry is the switch — without it there is no poller, no
+  `/api/xiaomi_voice_bridge/presence` endpoint (it returns 404) and no
+  `get_presence` / `set_presence_devices` services.
+- **iKuai is stated explicitly.** The entry is named after the router because
+  that is the only data source: `/api/v4.0/monitoring/clients-online` and
+  `/api/v4.0/log/terminal-presence`. Fields are `ikuai_host` / `ikuai_token`
+  (empty = reuse the `ikuai_connect` integration), `home_window_min`, and a
+  member list, one member per line:
+  `id | 显示名 | person_id | mac=xx; term=备注名; model=机型`.
+- **No hardcoded fallback credentials.** `presence.py` used to fall back to a
+  literal LAN address and API token. That fallback is gone: entry → `ikuai_connect`
+  → disabled, with a single warning instead of a guess.
+- **Members live in configuration**, not in code: they come from the entry (or
+  prefill from an untracked `local_site.PRESENCE`), and editing them rebuilds the
+  `device_tracker` entities immediately instead of on the next restart.
+- `site_config._entry()` now also reads the config-entry registry, so a platform
+  set up before its sibling entry (device_tracker vs. the presence entry) no
+  longer sees an empty config depending on load order.
+
 ## 2026-12-09 — 1.3.0
 
 Camera and washer become optional config entries; nothing is registered for

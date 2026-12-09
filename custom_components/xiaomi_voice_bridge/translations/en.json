@@ -8,7 +8,8 @@
           "main": "Voice playback (Subsonic / speakers / keywords)",
           "llm": "AI music assistant (LLM switches & endpoint)",
           "camera": "Camera (NVR / go2rtc, optional)",
-          "washer": "Washer (program control, optional)"
+          "washer": "Washer (program control, optional)",
+          "presence": "iKuai presence (router-based, optional)"
         }
       },
       "main": {
@@ -74,6 +75,16 @@
         "data": {
           "device_id": "midealocal device id (empty = first DB model found)",
           "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
+        }
+      },
+      "presence": {
+        "title": "iKuai presence (optional)",
+        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token reuse the ikuai_connect integration.",
+        "data": {
+          "ikuai_host": "iKuai base URL (e.g. https://10.3.3.1; empty = reuse ikuai_connect)",
+          "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
+          "home_window_min": "At-home window in minutes (default 10)",
+          "members": "Members, one per line: id | name | person_id | mac=xx; term=comment; model=model\ne.g. pavel | Pavel | pavel | mac=12:8b:68:31:d2:e3; model=Honor 100"
         }
       }
     },
@@ -144,6 +155,16 @@
         "data": {
           "device_id": "midealocal device id (empty = first DB model found)",
           "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
+        }
+      },
+      "presence": {
+        "title": "iKuai presence options",
+        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token reuse the ikuai_connect integration.",
+        "data": {
+          "ikuai_host": "iKuai base URL (e.g. https://10.3.3.1; empty = reuse ikuai_connect)",
+          "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
+          "home_window_min": "At-home window in minutes (default 10)",
+          "members": "Members, one per line: id | name | person_id | mac=xx; term=comment; model=model\ne.g. pavel | Pavel | pavel | mac=12:8b:68:31:d2:e3; model=Honor 100"
         }
       }
     }

@@ -8,7 +8,8 @@
           "main": "语音点歌（Subsonic / 音箱 / 关键词）",
           "llm": "AI 音乐助手（LLM 开关与配置）",
           "camera": "摄像头（NVR / go2rtc，可选）",
-          "washer": "洗衣机（程序控制，可选）"
+          "washer": "洗衣机（程序控制，可选）",
+          "presence": "爱快在场（iKuai 路由器终端判定，可选）"
         }
       },
       "main": {
@@ -74,6 +75,16 @@
         "data": {
           "device_id": "midealocal 设备 id（留空则用第一台 DB 机型）",
           "program_entity": "默认程序 helper（如 input_select.washer_default_program，可留空）"
+        }
+      },
+      "presence": {
+        "title": "爱快在场（iKuai）",
+        "description": "只在有爱快（iKuai）路由器时添加：本项只读爱快的终端在线快照与上下线记录（/api/v4.0/monitoring/clients-online、/api/v4.0/log/terminal-presence），没有替代数据源。不加这个条目，在场服务、HTTP 端点与轮询都不注册。地址/令牌留空则复用 ikuai_connect 集成。",
+        "data": {
+          "ikuai_host": "爱快地址（如 https://10.3.3.1，留空复用 ikuai_connect）",
+          "ikuai_token": "爱快 API 令牌（留空复用 ikuai_connect）",
+          "home_window_min": "人在家判定窗口（分钟，默认 10）",
+          "members": "成员（一行一人：id | 显示名 | person_id | mac=xx; term=备注名; model=机型\n例：pavel | Pavel | pavel | mac=12:8b:68:31:d2:e3; model=荣耀100"
         }
       }
     },
@@ -144,6 +155,16 @@
         "data": {
           "device_id": "midealocal 设备 id（留空则用第一台 DB 机型）",
           "program_entity": "默认程序 helper（如 input_select.washer_default_program，可留空）"
+        }
+      },
+      "presence": {
+        "title": "爱快在场选项",
+        "description": "只在有爱快（iKuai）路由器时添加：本项只读爱快的终端在线快照与上下线记录（/api/v4.0/monitoring/clients-online、/api/v4.0/log/terminal-presence），没有替代数据源。不加这个条目，在场服务、HTTP 端点与轮询都不注册。地址/令牌留空则复用 ikuai_connect 集成。",
+        "data": {
+          "ikuai_host": "爱快地址（如 https://10.3.3.1，留空复用 ikuai_connect）",
+          "ikuai_token": "爱快 API 令牌（留空复用 ikuai_connect）",
+          "home_window_min": "人在家判定窗口（分钟，默认 10）",
+          "members": "成员（一行一人：id | 显示名 | person_id | mac=xx; term=备注名; model=机型\n例：pavel | Pavel | pavel | mac=12:8b:68:31:d2:e3; model=荣耀100"
         }
       }
     }
