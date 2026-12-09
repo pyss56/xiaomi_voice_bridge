@@ -765,18 +765,38 @@ async def async_setup(hass):
                 _LOGGER.debug("xiaomi_voice_bridge.play: skip playlist/control command %r", command)
                 return
 
+        # Routing: control / appliance / concrete song / LLM fallback.
+        # The poller calls this service for EVERY utterance; only a concrete
+        # point-song request should reach the Subsonic single-song path here.
+        # Playlist/stop commands are owned by the event listener, appliance
+        # commands by HA automations, and everything else goes to the LLM.
+        # NOTE: only classify here; the LLM branch is executed AFTER dedup
+        # (below) so a duplicate utterance cannot trigger two LLM replies.
+        route = "song"
+        if command and not (call.data.get("keyword") or "").strip() and not (call.data.get("artist") or "").strip():
+            from . import ai_music
+            route = ai_music.classify_command(command, cfg)
+            if route in ("control", "appliance"):
+                _LOGGER.debug("xiaomi_voice_bridge.play: skip %s command %r", route, command)
+                return
+            # route == "song" falls through; route == "llm" is handled post-dedup.
+
         # Keyword source: explicit keyword wins; otherwise match command against configured rules
         keyword = (call.data.get("keyword") or "").strip()
         artist_hint = (call.data.get("artist") or "").strip()
-        if not keyword and not artist_hint and command:
+        if not keyword and not artist_hint and command and route != "llm":
             matched = _match_voice_command(command, cfg)
             if matched is None:
                 _LOGGER.debug("xiaomi_voice_bridge: command %r did not match configured keywords", command)
                 return
             keyword, artist_hint = matched
-        if not keyword and not artist_hint:
+        if not keyword and not artist_hint and route != "llm":
             _LOGGER.warning("xiaomi_voice_bridge.play: empty keyword")
             return
+        if route == "llm":
+            # Placeholder so the shared creds/dedup setup runs; the LLM branch
+            # below ignores keyword/artist_hint entirely.
+            keyword = keyword or "__llm__"
 
         # Pick the speaker that heard the command (fallback to first configured)
         speaker = (call.data.get("speaker_override") or "").strip() or _speaker_for_trigger(hass, cfg, trigger_entity)
@@ -808,6 +828,18 @@ async def async_setup(hass):
             return
         recent[dedup_key] = now_wall
         await _save_state(hass)
+
+        # LLM fallback (post-dedup): the utterance was not appliance/control/
+        # concrete song. The LLM decides whether it wants music at all, builds
+        # a temporary song list, validates it against Subsonic and plays it.
+        if route == "llm":
+            from . import ai_music
+            if not ai_music.llm_mood_enabled(cfg):
+                _LOGGER.debug("xiaomi_voice_bridge.play: LLM mood fallback disabled by config")
+                return
+            _LOGGER.info("xiaomi_voice_bridge.play: LLM fallback for %r speaker=%s", command, speaker)
+            await ai_music.handle_llm_music(hass, command, speaker, cfg)
+            return
 
         # 1) Search hint TTS — interrupt Xiaoai's native playback ASAP
         session = async_get_clientsession(hass)
@@ -841,21 +873,53 @@ async def async_setup(hass):
             _LOGGER.warning("xiaomi_voice_bridge: no result for %r", query)
             return
         attr = lambda a, k: (re.search(r'\b%s="([^"]*)"' % k, a) or [None, ""])[1]
-        # Prefer exact artist match when the user named an artist; then title match; then local_*.
-        chosen_tag = None
-        if artist_hint:
-            for t in tags:
-                if artist_hint in attr(t, "artist") and (not keyword or keyword in attr(t, "title")):
-                    chosen_tag = t
-                    break
-        if chosen_tag is None and keyword:
-            for t in tags:
-                if keyword in attr(t, "title"):
-                    chosen_tag = t
-                    break
+        # An "ideal" hit = artist matches AND title is exactly the requested song.
+        # Only that skips the LLM; everything else (wrong artist, 翻唱/童声/Live
+        # variant, or just a substring match) is handed to the LLM for a pick so
+        # we stop playing the wrong first result.
+        def _ideal(t):
+            # Exact title only (no substring): a variant like "晴天 (童声版)"
+            # must NOT count as ideal, otherwise the LLM never gets to correct it.
+            title_ok = (attr(t, "title").strip() == keyword) if keyword else True
+            artist_ok = (artist_hint in attr(t, "artist")) if artist_hint else True
+            return artist_ok and title_ok
+
+        chosen_tag = next((t for t in tags if _ideal(t)), None)
         if chosen_tag is None:
-            local_matches = [t for t in tags if attr(t, "id").startswith("local_")]
-            chosen_tag = (local_matches or tags)[0]
+            # No ideal "artist + exact title" hit. Let the LLM pick the closest
+            # candidate (when enabled) instead of blindly playing result #1.
+            picked = None
+            try:
+                from . import ai_music
+                if ai_music.llm_miss_enabled(cfg):
+                    candidates = [
+                        {"title": attr(t, "title"), "artist": attr(t, "artist")}
+                        for t in tags[:20]
+                    ]
+                    idx = await ai_music.pick_index_from_llm(
+                        hass, cfg, command or query, candidates
+                    )
+                    if idx is not None:
+                        chosen_tag = tags[idx]
+                        picked = candidates[idx]
+                        _LOGGER.info(
+                            "xiaomi_voice_bridge: LLM picked candidate %d for %r -> %s - %s",
+                            idx + 1, query, picked.get("title"), picked.get("artist"),
+                        )
+            except Exception as err:  # noqa: BLE001 - LLM is best-effort; keep old fallback
+                _LOGGER.warning("xiaomi_voice_bridge: LLM pick failed, using first result: %s", err)
+            if chosen_tag is None:
+                # LLM disabled/failed: fall back to the old substring/first logic.
+                if artist_hint:
+                    chosen_tag = next(
+                        (t for t in tags if artist_hint in attr(t, "artist")
+                         and (not keyword or keyword in attr(t, "title"))), None
+                    )
+                if chosen_tag is None and keyword:
+                    chosen_tag = next((t for t in tags if keyword in attr(t, "title")), None)
+                if chosen_tag is None:
+                    local_matches = [t for t in tags if attr(t, "id").startswith("local_")]
+                    chosen_tag = (local_matches or tags)[0]
         song_id = attr(chosen_tag, "id")
         title = attr(chosen_tag, "title") or keyword
         artist = attr(chosen_tag, "artist") or ""

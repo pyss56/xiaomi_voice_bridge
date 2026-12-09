@@ -1,2 +1,13 @@
 __pycache__/
 *.pyc
+
+# 本地探针 / 试运行脚本：内含内网地址与真实凭证，禁止入库
+_dryrun_*.mjs
+_test_*.py
+_t.py
+_t2.py
+_t3.py
+
+# 部署侧模块（本机部署代码，不属于插件）：含爱快路由兜底凭据与内网地址
+presence.py
+device_tracker.py

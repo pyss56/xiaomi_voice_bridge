@@ -606,6 +606,57 @@ async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=F
     return ok
 
 
+def start_resolved_queue(hass, speaker, songs, name=""):
+    """Start a queue from already-resolved songs WITHOUT pushing any song.
+
+    Used by the LLM fallback: it pushes the first song itself (with the LLM's
+    feedback as the announcement) and then registers the queue so the watcher
+    auto-advances and preload works. `songs` must be non-empty.
+    """
+    if not songs:
+        return False
+    await_stop = _queues(hass).get(speaker)
+    if await_stop and await_stop.get("task") and not await_stop["task"].done():
+        await_stop["task"].cancel()
+    queue = {
+        "songs": list(songs),
+        "order": list(range(len(songs))),
+        "pos": 0,
+        "shuffle": False,
+        "repeat": False,
+        "mode": "sequential",
+        "playlist_id": "",
+        "playlist_name": name,
+        "paused": False,
+        "generation": 1,
+        "started_at": time.time(),
+        "_last_pos": 0.0,
+    }
+    _queues(hass)[speaker] = queue
+    _start_watcher(hass, speaker)
+    _start_preload(hass, speaker)
+    _LOGGER.info("xiaomi_voice_bridge ai_music: queue started for %s n=%d", speaker, len(songs))
+    return True
+
+
+def extend_queue(hass, speaker, songs):
+    """Append resolved songs to an active queue so playback continues."""
+    if not songs:
+        return False
+    queue = _queues(hass).get(speaker)
+    if not queue:
+        return False
+    start = len(queue["songs"])
+    queue["songs"].extend(songs)
+    if start == 0:
+        queue["order"] = list(range(len(queue["songs"])))
+    else:
+        queue["order"].extend(range(start, len(queue["songs"])))
+    _LOGGER.info("xiaomi_voice_bridge ai_music: queue %s extended +%d -> %d",
+                 speaker, len(songs), len(queue["songs"]))
+    return True
+
+
 async def handle_command(hass, command, speaker):
     """Route a voice command to playlist control. Return True if handled."""
     command = (command or "").strip()

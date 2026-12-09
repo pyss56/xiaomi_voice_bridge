@@ -111,6 +111,28 @@ def _as_bitrate(value):
         return int(DEFAULT_CONFIG["stream_bitrate"])
 
 
+def _llm_schema(current):
+    """Schema for the independent 'AI 音乐助手' config entry."""
+    cur = {**DEFAULT_CONFIG, **(current or {})}
+    return vol.Schema({
+        vol.Optional("llm_enabled", default=bool(cur["llm_enabled"])): bool,
+        vol.Optional("llm_mood_enabled", default=bool(cur["llm_mood_enabled"])): bool,
+        vol.Optional("llm_miss_enabled", default=bool(cur["llm_miss_enabled"])): bool,
+        vol.Optional("llm_base_url", default=cur.get("llm_base_url", "")): str,
+        vol.Optional("llm_api_key", default=cur.get("llm_api_key", "")): selector.selector(
+            {"text": {"type": "password"}}
+        ),
+        vol.Optional("llm_model", default=cur.get("llm_model", "default")): str,
+        vol.Optional("llm_timeout_sec", default=float(cur["llm_timeout_sec"])):
+            vol.All(vol.Coerce(float), vol.Range(min=1, max=60)),
+        vol.Optional("llm_appliance_keywords", default=cur.get("llm_appliance_keywords", "")): str,
+    })
+
+
+def _entry_kind(entry):
+    return (entry.data or {}).get("_entry_kind", "main")
+
+
 def _schema(hass, current, playlist_options=None):
     speaker_opts = _speaker_options(hass)
     valid_values = {o["value"] for o in speaker_opts}
@@ -192,14 +214,37 @@ def _schema(hass, current, playlist_options=None):
 class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
+    def _kinds(self):
+        return {_entry_kind(e) for e in self._async_current_entries()}
+
     async def async_step_user(self, user_input=None):
-        if self._async_current_entries():
-            return self.async_abort(reason="single_instance_allowed")
+        """Entry point: offer the two independent entries, allow at most one of each."""
+        kinds = self._kinds()
+        if "main" in kinds and "llm" in kinds:
+            return self.async_abort(reason="already_configured")
+        if "main" not in kinds:
+            return await self.async_step_main(user_input)
+        return await self.async_step_llm(user_input)
+
+    async def async_step_main(self, user_input=None):
+        """Main entry: Subsonic server, speakers and voice keywords."""
+        if "main" in self._kinds():
+            return self.async_abort(reason="already_configured")
         if user_input is None:
             current = dict(DEFAULT_CONFIG)
             pl_opts = await _playlist_options(self.hass, current)
-            return self.async_show_form(step_id="user", data_schema=_schema(self.hass, current, pl_opts))
-        return self.async_create_entry(title="Xiaomi Voice Bridge 语音点歌", data=user_input)
+            return self.async_show_form(step_id="main", data_schema=_schema(self.hass, current, pl_opts))
+        data = {**user_input, "_entry_kind": "main"}
+        return self.async_create_entry(title="Xiaomi Voice Bridge 语音点歌", data=data)
+
+    async def async_step_llm(self, user_input=None):
+        """Independent LLM entry: switches + endpoint for the AI music assistant."""
+        if "llm" in self._kinds():
+            return self.async_abort(reason="already_configured")
+        if user_input is None:
+            return self.async_show_form(step_id="llm", data_schema=_llm_schema(DEFAULT_CONFIG))
+        data = {**user_input, "_entry_kind": "llm"}
+        return self.async_create_entry(title="Xiaomi Voice Bridge · AI 音乐助手", data=data)
 
     @staticmethod
     @callback
@@ -209,8 +254,20 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
+        """Route options to the right form based on which entry was opened."""
+        if _entry_kind(self.config_entry) == "llm":
+            return await self.async_step_llm(user_input)
+        return await self.async_step_main(user_input)
+
+    async def async_step_main(self, user_input=None):
         if user_input is None:
             current = {**DEFAULT_CONFIG, **self.config_entry.data, **self.config_entry.options}
             pl_opts = await _playlist_options(self.hass, current)
-            return self.async_show_form(step_id="init", data_schema=_schema(self.hass, current, pl_opts))
+            return self.async_show_form(step_id="main", data_schema=_schema(self.hass, current, pl_opts))
+        return self.async_create_entry(title="", data=user_input)
+
+    async def async_step_llm(self, user_input=None):
+        if user_input is None:
+            current = {**DEFAULT_CONFIG, **self.config_entry.data, **self.config_entry.options}
+            return self.async_show_form(step_id="llm", data_schema=_llm_schema(current))
         return self.async_create_entry(title="", data=user_input)

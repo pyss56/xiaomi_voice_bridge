@@ -8,10 +8,16 @@ Home Assistant 自定义集成，实现以下功能：
 
 ## 项目结构
 
-- `__init__.py` — 对话轮询器、去重状态、`xiaomi_voice_command` 事件、配置生命周期、`parse_time` 服务。
-- `music_player.py` — `xiaomi_voice_bridge.play` 服务、TTS / audioID 查询、局域网 MP3 流视图、ubus 停止、语音指令分发。
+- `__init__.py` — 对话轮询器、去重状态、`xiaomi_voice_command` 事件、配置生命周期（主条目 + AI 条目合并）、`parse_time` 服务。
+- `music_player.py` — `xiaomi_voice_bridge.play` 服务、TTS / audioID 查询、局域网 MP3 流视图、ubus 停止、语音指令分流（播放控制 / 家电 / 明确点歌 / LLM 兜底）。
 - `playlist_player.py` — Subsonic 歌单发现、按音箱独立队列、ubus 播放状态轮询与自动下一首、歌单语音控制。
+- `ai_music.py` — LLM 音乐助手：情绪点歌生成歌单、点歌无匹配时从候选里挑歌（Subsonic `search3` 校验后入内存队列播放）。
 - `appliance_time.py` — 纯 Python 实现的中文时间短语解析器，供 `parse_time` 调用（仅用标准库，可单元测试）。
+- `washer.py` — `washer_start` 服务（洗衣程序 / 水温 / 转速 / 水位，可 dry-run 试算）。
+- `cam_live.py`、`cam_intercom.py` — 摄像头抓拍片段与门铃对讲相关服务。
+
+> `presence.py`（爱快在场判定）与 `device_tracker.py` 属于**部署侧代码，不在本仓库**：前者带本机路由的兜底凭据。
+> 把它们放进集成目录即启用「家庭在场」，不放也能正常加载——`__init__.py` 对这两个模块是可选导入，缺失时自动跳过相关服务与轮询。
 
 ## 语音指令
 
@@ -22,6 +28,22 @@ Home Assistant 自定义集成，实现以下功能：
 - `停止播放` — 停止并清空队列。
 - `收藏` — 将当前歌曲收藏到"我喜爱"（调用 Subsonic `star`）。
 - 自动下一首使用 `player_get_play_status`（`play_song_detail.position/duration`）而非固定计时器，暂停或手动停止不会误触发下一首。
+- 情绪点歌 — `心情有点低落，帮我放歌`、`想听点安静的钢琴曲放松一下`：命中 LLM 兜底后，由模型给出一句回应 + 歌单，
+  逐首用 Subsonic `search3` 校验（曲库里没有的剔除），第一首校验通过立即推流，其余入内存队列（不写 Subsonic 歌单）。
+
+### 分流规则
+
+`play` 服务对每条语音只走一条路径，避免抢家电 automation 的活：
+
+| 类别 | 例子 | 处理方 |
+| --- | --- | --- |
+| 播放控制 | 下一首 / 暂停 / 停止播放 / 收藏 / 播放歌单X | 事件监听器（`xiaomi_voice_command`） |
+| 家电 | 打开空调 / 启动洗衣机 / 拉上窗帘 | HA 自动化（本集成只广播事件） |
+| 明确点歌 | 播放周杰伦的晴天 / 来一首稻香 | `play` 的关键词路径 |
+| 其余 | 心情不好帮我放歌 / 随便来点舒缓的 | LLM 兜底（可在 AI 助手条目里关掉） |
+
+点歌时如果没有命中"歌手匹配 + 标题精确等于歌名"的理想结果，会先让 LLM 从候选里挑一首，取代原来直接播搜索结果第一条；
+LLM 关闭或调用失败时回退到原逻辑。舒缓/治愈类意图下钢琴版、纯音乐不会被降权剔除，明确点歌时才轻微降权改编版本。
 
 ## 安装
 
@@ -71,7 +93,12 @@ triggers:
 
 ## 配置
 
-在集成选项界面配置 Subsonic 基础地址 / 凭证 / 音箱列表 / `local_host`（HA 局域网地址，例如 http://127.0.0.1:8123）。真实凭证存放于 HA 本地 `.storage`，不会出现在本仓库。
+集成在 设置 → 设备与服务 里有两个**独立条目**，各自单独配置、互不干扰：
+
+1. **Xiaomi Voice Bridge 语音点歌** — Subsonic 基础地址 / 凭证 / 音箱列表 / `local_host`（HA 局域网地址，例如 `http://127.0.0.1:8123`）/ 点歌关键词。真实凭证存放于 HA 本地 `.storage`，不会出现在本仓库。
+2. **Xiaomi Voice Bridge · AI 音乐助手** — LLM 相关：总开关、情绪兜底开关、点歌挑歌开关、API 地址、Key、模型、超时、额外家电词。API 地址/Key 留空时复用 HA 里已有的 `extended_openai_conversation`（AI 助手）凭证。
+
+升级说明：旧版本只有单条目，升级后该条目会被自动识别为主条目，再次「添加集成」时进入 AI 助手条目配置，无需重建。
 
 ## 服务
 

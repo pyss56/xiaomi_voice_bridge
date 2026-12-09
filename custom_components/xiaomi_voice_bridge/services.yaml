@@ -1,3 +1,61 @@
+washer_start:
+  name: 启动洗衣机（可指定程序）
+  description: 先设定洗衣程序/水温/转速，再按开始。不传程序时用 input_select.washer_default_program；该 helper 为「跟随机器」则沿用机器面板设置。
+  fields:
+    program:
+      name: 洗衣程序
+      description: 中文名（标准洗/快洗/混合洗/棉麻/羊毛/大件/羽绒服/除螨/空气洗/单脱水/漂洗脱水…）或 midealocal 键（standard/fast_wash…）
+      required: false
+      selector:
+        text:
+    temperature:
+      name: 水温
+      description: 0/20/30/40/60/70/95/default，或 冷水/常温/默认
+      required: false
+      selector:
+        text:
+    spin:
+      name: 脱水转速
+      description: 0/400/600/800/1000/1200/1400/1600/default
+      required: false
+      selector:
+        text:
+    water_level:
+      name: 水位
+      description: low/mid/high/auto/default
+      required: false
+      selector:
+        text:
+    dry_run:
+      name: 仅试算（不启动）
+      description: 把将要下发的 13 字节 washing_data 以十六进制返回，不碰机器
+      required: false
+      selector:
+        boolean:
+    force:
+      name: 强行启动
+      description: 机器正在洗涤时也下发启动（会变成暂停），默认拒绝
+      required: false
+      selector:
+        boolean:
+    power_delay:
+      name: 开机后等待秒数
+      description: 开机到写入程序之间的等待，默认 5 秒
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 60
+          unit_of_measurement: s
+    device_id:
+      name: 设备 ID
+      description: midealocal device_id，默认自动选第一台美的洗衣机
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 9999999999999
+          mode: box
 play:
   name: 语音点歌
   description: 从 Subsonic 曲库搜歌并在小爱音箱播放（歌词模式）。可传原始语音指令由插件按前端配置的关键词判断，也可直接传 keyword。
@@ -33,3 +91,121 @@ play:
       required: false
       selector:
         boolean:
+list_playlists:
+  name: 列出歌单
+  description: 返回 Subsonic 曲库里的歌单（id、名称、曲目数），供控制台下拉选择；只读，不碰设备。
+list_playlist_songs:
+  name: 列出歌单曲目
+  description: 返回某个歌单里的曲目（标题/艺人/时长），供控制台展开查看；只读，不碰设备。
+  fields:
+    playlist_id:
+      name: 歌单 ID
+      description: Subsonic 歌单 id（list_playlists 返回的 id）
+      required: true
+      selector:
+        text:
+    limit:
+      name: 最多返回条数
+      description: 默认 200，上限 500
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 500
+          mode: box
+play_playlist:
+  name: 播放歌单
+  description: 在指定音箱上播放某个歌单，等价于语音「播放歌单 XXX」。返回 ok / name / count。
+  fields:
+    speaker:
+      name: 音箱
+      description: media_player.*_play_control
+      required: true
+      selector:
+        text:
+    playlist_id:
+      name: 歌单 ID
+      description: 优先使用；不传则按 name 查找
+      required: false
+      selector:
+        text:
+    name:
+      name: 歌单名称
+      description: 没有 ID 时按名称查找（支持别名）
+      required: false
+      selector:
+        text:
+    shuffle:
+      name: 随机播放
+      description: 打乱曲目顺序
+      required: false
+      selector:
+        boolean:
+media_control:
+  name: 播放控制
+  description: 上一首 / 下一首 / 播放暂停 / 停止；有歌单队列时走队列，否则直接操作设备 ubus。
+  fields:
+    speaker:
+      name: 音箱
+      description: media_player.*_play_control
+      required: true
+      selector:
+        text:
+    action:
+      name: 动作
+      description: play / pause / toggle / stop / next / previous
+      required: true
+      selector:
+        select:
+          options:
+            - play
+            - pause
+            - toggle
+            - stop
+            - next
+            - previous
+list_camera_snaps:
+  name: 列出摄像头事件快照
+  description: 返回 www/snaps 下最近的事件快照（文件名、时间、URL），供控制台横滑展示。
+  fields:
+    limit:
+      name: 数量
+      description: 最多返回多少张，默认 24，上限 60
+      required: false
+      default: 24
+      selector:
+        number:
+          min: 1
+          max: 60
+          mode: box
+make_camera_clip:
+  name: 生成摄像头事件视频切片
+  description: 按快照时间戳从 NVR 小时录像截取前后若干秒并转码为 h264 mp4，返回可播放 URL。
+  fields:
+    snap:
+      name: 快照文件名
+      description: 形如 20261207190449_018135.jpg
+      required: true
+      selector:
+        text:
+    cam:
+      name: 摄像头
+      description: cam1 / cam2 / cam3，默认 cam1
+      required: false
+      default: cam1
+      selector:
+        select:
+          options:
+            - cam1
+            - cam2
+            - cam3
+    seconds:
+      name: 时长（秒）
+      description: 截取总时长，默认 12 秒
+      required: false
+      default: 12
+      selector:
+        number:
+          min: 4
+          max: 40
+          mode: box

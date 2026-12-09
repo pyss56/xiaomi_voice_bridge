@@ -1,0 +1,488 @@
+"""LLM-backed intent fallback for Xiaomi voice commands.
+
+Routing contract (see classify_command): every utterance the poller sees is
+classified into one of four buckets. Only the last one reaches the LLM:
+
+  control   - stop / playlist / next / previous / shuffle / favorite / pause
+              (already handled by the xiaomi_voice_command event listener)
+  appliance - 空调 / 洗衣 / 灯 / 窗帘 / ... (owned by HA automations)
+  song      - a concrete point-song request (歌名 or 歌手 present)
+  llm       - everything else, e.g. "心情有点低落，帮我放歌"
+
+For the llm bucket this module:
+  1. asks the one-api chat endpoint (the same backend as the HA conversation
+     agent, called directly so its broken media_play_announcement action is
+     bypassed) for {"reply", "songs":[{title,artist}]};
+  2. validates every suggested song against Subsonic search3 and drops the
+     ones that are not in the library;
+  3. pushes the FIRST valid song immediately (so playback starts without
+     waiting for the whole playlist to be resolved), then resolves the rest
+     in the background and appends them to the in-memory queue.
+
+No Subsonic playlist is created: the queue is temporary, as requested.
+"""
+import asyncio
+import json
+import re
+import time
+import urllib.parse
+
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+from . import (
+    _LOGGER,
+    DOMAIN,
+    _as_list,
+    _get_config,
+    _match_voice_command,
+    _miot_credentials,
+)
+from .music_player import _tts, push_song
+
+SYSTEM_PROMPT = (
+    "你是家庭音乐助手。用户会说此刻的心情或想听歌的请求。\n"
+    "只输出一个 JSON 对象，不要代码块标记，不要任何解释文字。\n"
+    "格式：{\"reply\":\"一句温暖简短的中文回应(20字内)\","
+    "\"songs\":[{\"title\":\"歌名\",\"artist\":\"歌手\"}]}\n"
+    "要求：songs 给 3-5 首真实存在的中文歌曲，风格贴合用户心情；"
+    "歌名与歌手必须尽量准确；如果用户没有表达听歌意图，reply 正常回答，"
+    "songs 返回空数组。"
+)
+
+# Prompt for the "点歌无匹配" path: pick one of the concrete search hits.
+PICK_SYSTEM_PROMPT = (
+    "你是音乐点歌助手。用户点了一首歌，曲库搜索给出若干候选，但没有精确命中。\n"
+    "请从中选出最贴合用户意图的一首（歌名、歌手都要考虑）。\n"
+    "只输出该候选在列表中的序号（从 1 开始的整数），不要任何其他文字。"
+)
+
+
+def llm_enabled(cfg):
+    """Master switch: off disables every LLM path (mood + miss)."""
+    return bool((cfg or {}).get("llm_enabled", True))
+
+
+def llm_mood_enabled(cfg):
+    """Switch for the '心情低落帮我放歌' -> generated playlist path."""
+    return llm_enabled(cfg) and bool((cfg or {}).get("llm_mood_enabled", True))
+
+
+def llm_miss_enabled(cfg):
+    """Switch for '点歌无匹配 -> LLM picks from search hits' path."""
+    return llm_enabled(cfg) and bool((cfg or {}).get("llm_miss_enabled", True))
+
+# 出现这些词且没有具体歌名 -> 不是点歌，交给 LLM
+VAGUE_MUSIC_MARKERS = (
+    "放歌", "听歌", "来点音乐", "来首歌", "来一首歌", "随便", "心情", "低落",
+    "开心", "高兴", "难过", "伤心", "烦躁", "烦", "累", "无聊", "放松",
+    "推荐", "来点", "想听", "来几首", "放点", "有什么歌", "什么歌", "好听的",
+    "适合", "陪我", "解闷", "提神", "治愈", "伤感", "励志", "欢快", "舒缓",
+    "安静", "来一首", "来首", "点歌",
+)
+# 家电命令词：这些由 HA 自动化处理，音桥不抢
+APPLIANCE_MARKERS = (
+    "空调", "制冷", "制热", "送风", "除湿", "风速", "温度", "暖气", "冷气",
+    "洗衣", "洗衣服", "洗衣机", "烘干", "甩干", "窗帘", "灯", "风扇", "电扇",
+    "加湿", "净化", "插座", "门锁", "扫地", "拖地", "热水器", "冰箱", "电视",
+    "机顶盒", "开灯", "关灯",
+)
+# 泛化歌名，不构成明确点歌
+GENERIC_TITLES = ("歌", "歌曲", "音乐", "首歌", "一首歌", "点歌", "歌单", "榜单")
+
+# 用户表达"舒缓/放松/治愈/睡前"等情绪时，钢琴版/纯音乐反而最贴合，
+# 必须保留甚至优先，绝不能无脑降权剔除。"原唱"是正面词，不当作改编版。
+CALM_MOOD_MARKERS = (
+    "舒缓", "放松", "治愈", "安静", "静心", "宁静", "平静", "温柔", "空灵",
+    "伤感", "难过", "低落", "伤心", "孤单", "孤独", "睡前", "睡眠", "助眠",
+    "解压", "轻音乐", "钢琴", "冥想", "催眠", "安眠", "哄睡", "慢歌",
+)
+# 舒缓场景下这些编曲/版本更贴合心情 -> 加权（而不是剔除）
+CALM_VERSION_MARKERS = (
+    "钢琴", "纯音乐", "伴奏", "轻音乐", "吉他", "小提琴", "大提琴", "竖琴",
+    "八音盒", "铃声", "助眠", "睡眠", "解压", "静心", "治愈", "慢版",
+)
+# 仅在"明确点歌"时轻微降权改编版，让原唱胜出
+DERIVED_VERSION_MARKERS = (
+    "翻唱", "cover", "live", "dj", "remix", "女声版", "男声版", "现场版",
+)
+
+
+def _norm(value):
+    return re.sub(r"[\s·・.．\-—_、,，:：()（）\[\]【】]", "", str(value or "")).lower()
+
+
+def classify_command(command, cfg):
+    """Classify an utterance. Returns 'control' | 'appliance' | 'song' | 'llm'.
+
+    Pure function: no I/O, safe to unit-test. 'control' also covers stop
+    phrases, which the event listener owns.
+    """
+    cmd = (command or "").strip()
+    if not cmd:
+        return "none"
+
+    # 1) 播放控制 / 停止 -- 事件监听器已经处理
+    from . import playlist_player
+    from .music_player import STOP_PHRASES
+    stop_words = tuple(
+        p.strip() for p in str((cfg or {}).get("stop_keywords") or "").split(",") if p.strip()
+    ) or STOP_PHRASES
+    if playlist_player.is_playlist_or_control(cmd, cfg) or any(w in cmd for w in stop_words):
+        return "control"
+
+    # 2) 家电 -- HA 自动化已经处理，不要让 LLM 抢话
+    custom_appliances = _as_list((cfg or {}).get("llm_appliance_keywords"))
+    appliance_words = custom_appliances or APPLIANCE_MARKERS
+    if any(w in cmd for w in appliance_words):
+        return "appliance"
+
+    # 3) 明确点歌 -- 交给现有 play 流程（歌名/歌手必须是具体的）
+    matched = _match_voice_command(cmd, cfg)
+    if matched and _is_concrete_song(matched):
+        return "song"
+
+    # 4) 其余走 LLM
+    return "llm"
+
+
+def _is_concrete_song(matched):
+    """True when (keyword, artist) from _match_voice_command names a real song."""
+    keyword, artist = matched
+    keyword = (keyword or "").strip()
+    artist = (artist or "").strip()
+    # "来一首周杰伦的歌" -> ("", "周杰伦"): artist-only 也算点歌
+    if not keyword and artist:
+        return True
+    if not keyword:
+        return False
+    if re.search(r"[，。！？、；：,!?;:]", keyword):
+        return False
+    if keyword in GENERIC_TITLES:
+        return False
+    if any(m in keyword for m in VAGUE_MUSIC_MARKERS):
+        return False
+    if len(re.sub(r"\s", "", keyword)) > 12:
+        return False
+    return True
+
+
+def parse_song_json(content):
+    """Parse the LLM reply into {'reply': str, 'songs': [{title,artist}]}.
+
+    Tolerant of ```json fences and chatty prefixes. Pure function.
+    """
+    text = (content or "").strip()
+    if not text:
+        return None
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    if fenced:
+        text = fenced.group(1)
+    else:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        text = text[start:end + 1]
+    try:
+        obj = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    reply = re.sub(r"\s+", " ", str(obj.get("reply") or "")).strip()[:80]
+    raw_songs = obj.get("songs")
+    if not isinstance(raw_songs, list):
+        raw_songs = []
+    songs = []
+    for item in raw_songs[:8]:
+        if not isinstance(item, dict):
+            continue
+        title = re.sub(r"\s+", " ", str(item.get("title") or item.get("song") or "")).strip()[:40]
+        artist = re.sub(r"\s+", " ", str(item.get("artist") or item.get("singer") or "")).strip()[:40]
+        if title:
+            songs.append({"title": title, "artist": artist})
+    return {"reply": reply, "songs": songs}
+
+
+def wants_calm(command):
+    """True when the utterance asks for calm/soothing music.
+
+    In that mood a piano / instrumental version is often the best fit, so it
+    must never be dropped as a "derived" version. Pure function.
+    """
+    cmd = str(command or "").lower()
+    return any(m in cmd for m in CALM_MOOD_MARKERS)
+
+
+def score_song(song, title, artist, prefer_calm=False):
+    """Score a Subsonic search hit against the requested title/artist.
+
+    A title overlap is mandatory: artist-only matches are never enough, since
+    search3 returns other songs by the same artist when the exact title is
+    absent.
+
+    Version handling is intent-aware:
+      * prefer_calm (舒缓/治愈/睡前/低落...): piano/instrumental versions are
+        REWARDED, never dropped -- they are exactly what fits the mood.
+      * otherwise (a concrete point-song): cover/live/dj versions are slightly
+        penalised so the original wins; piano versions stay neutral.
+    "原唱" is never penalised -- it is a positive marker, not a cover.
+    """
+    st, sa = _norm(song.get("title")), _norm(song.get("artist"))
+    qt, qa = _norm(title), _norm(artist)
+    # Title gate: require exact, containment, or a substantial common prefix.
+    if st == qt and qt:
+        title_score = 10
+    elif qt and st and (qt in st or st in qt):
+        title_score = 6
+    elif qt and st and len(qt) >= 3 and (st[:3] == qt[:3] or st[-3:] == qt[-3:]):
+        title_score = 4
+    else:
+        return 0  # wrong title -> reject regardless of artist
+    score = title_score
+    if qa:
+        if sa == qa:
+            score += 8
+        elif sa and (qa in sa or sa in qa):
+            score += 4
+        else:
+            score -= 2  # right title, wrong artist
+    low = (str(song.get("title") or "") + " " + str(song.get("artist") or "")).lower()
+    if prefer_calm:
+        if any(m in low for m in CALM_VERSION_MARKERS):
+            score += 4  # 钢琴/纯音乐更贴合舒缓场景，加权保留
+    else:
+        if any(m in low for m in DERIVED_VERSION_MARKERS):
+            score -= 2  # 明确点歌时才轻微降权改编版
+    return score
+
+
+def pick_song(song_list, title, artist, prefer_calm=False):
+    """Return the best matching Subsonic song dict, or None."""
+    scored = [(score_song(s, title, artist, prefer_calm), s) for s in song_list]
+    scored = [pair for pair in scored if pair[0] >= 6]
+    if not scored:
+        return None
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    best = scored[0][1]
+    duration = best.get("duration") or 0
+    try:
+        duration = float(duration)
+    except (TypeError, ValueError):
+        duration = 0.0
+    return {
+        "id": str(best.get("id") or ""),
+        "title": best.get("title") or title,
+        "artist": best.get("artist") or artist,
+        "duration": duration,
+    }
+
+
+def _llm_settings(hass, cfg):
+    """Reuse the HA conversation agent's one-api credentials when available."""
+    base = str((cfg or {}).get("llm_base_url") or "").strip().rstrip("/")
+    key = str((cfg or {}).get("llm_api_key") or "").strip()
+    model = str((cfg or {}).get("llm_model") or "default").strip() or "default"
+    try:
+        for entry in hass.config_entries.async_entries("extended_openai_conversation"):
+            data = dict(entry.data or {})
+            if not base:
+                base = str(data.get("base_url") or "").strip().rstrip("/")
+            if not key:
+                key = str(data.get("api_key") or "").strip()
+            entry_model = str(data.get("model") or "").strip()
+            if entry_model and model == "default":
+                model = entry_model
+            break
+    except Exception as err:  # noqa: BLE001 - config entry lookup is best effort
+        _LOGGER.debug("xiaomi_voice_bridge ai_music: config entry lookup failed: %s", err)
+    return base, key, model
+
+
+async def _llm_chat(hass, cfg, system, user, temperature=0.4):
+    """One-shot chat completion. Returns raw content string or None."""
+    base, key, model = _llm_settings(hass, cfg)
+    if not base or not key:
+        _LOGGER.warning("xiaomi_voice_bridge ai_music: no LLM endpoint/key configured")
+        return None
+    timeout = 8.0
+    try:
+        timeout = float((cfg or {}).get("llm_timeout_sec") or 8.0)
+    except (TypeError, ValueError):
+        pass
+    url = base + "/chat/completions"
+    payload = {
+        "model": model,
+        "temperature": temperature,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    session = async_get_clientsession(hass)
+    try:
+        async with session.post(
+            url,
+            json=payload,
+            headers={"Authorization": "Bearer " + key},
+            timeout=timeout,
+        ) as resp:
+            if resp.status != 200:
+                _LOGGER.warning("xiaomi_voice_bridge ai_music: LLM HTTP %s", resp.status)
+                return None
+            data = await resp.json()
+        return (data.get("choices") or [{}])[0].get("message", {}).get("content")
+    except Exception as err:  # noqa: BLE001 - LLM is a best-effort fallback
+        _LOGGER.warning("xiaomi_voice_bridge ai_music: LLM call failed: %s", err)
+        return None
+
+
+async def _ask_llm(hass, command, cfg):
+    """Ask the LLM for a mood playlist. Returns parsed dict or None."""
+    content = await _llm_chat(hass, cfg, SYSTEM_PROMPT, command, temperature=0.4)
+    return parse_song_json(content)
+
+
+def parse_pick_index(content, count):
+    """Parse a 1-based candidate index from LLM text. Returns 0-based int or None.
+
+    Pure function, tolerant of '3' / '第3首' / '候选3' / ```3``` / '3. xxx'.
+    """
+    if count <= 0:
+        return None
+    text = str(content or "").strip()
+    if not text:
+        return None
+    # Drop numbers preceded by a minus sign so "-1" is not read as "1".
+    text = re.sub(r"-\s*\d+", " ", text)
+    nums = re.findall(r"\d+", text)
+    for raw in nums:
+        idx = int(raw) - 1
+        if 0 <= idx < count:
+            return idx
+    return None
+
+
+async def pick_index_from_llm(hass, cfg, user_request, candidates):
+    """Ask the LLM to pick the best candidate. Returns a 0-based index or None.
+
+    candidates: list of {'title','artist'} dicts, max 20. Pure I/O wrapper.
+    """
+    lines = []
+    for i, c in enumerate(candidates[:20], 1):
+        title = str(c.get("title") or "").strip()
+        artist = str(c.get("artist") or "").strip()
+        lines.append(f"{i}. {title}" + (f" - {artist}" if artist else ""))
+    user = f"用户想听：{user_request}\n候选歌曲：\n" + "\n".join(lines) + "\n只输出序号："
+    content = await _llm_chat(hass, cfg, PICK_SYSTEM_PROMPT, user, temperature=0.2)
+    return parse_pick_index(content, len(candidates[:20]))
+
+
+async def _resolve_song(session, cfg, title, artist, prefer_calm=False):
+    """Validate one LLM suggestion via Subsonic search3; return a playable song."""
+    from .playlist_player import _subsonic
+    query = (f"{artist} {title}" if artist else title).strip()
+    rsp = await _subsonic(session, cfg, "search3", {
+        "query": query,
+        "songCount": "10",
+    })
+    if not rsp:
+        return None
+    results = (rsp.get("searchResult3") or {}).get("song") or []
+    if isinstance(results, dict):
+        results = [results]
+    if not results:
+        return None
+    picked = pick_song(results, title, artist, prefer_calm)
+    if picked and picked["id"]:
+        return picked
+    return None
+
+
+async def handle_llm_music(hass, command, speaker, cfg):
+    """Handle one utterance through the LLM fallback. Returns True if handled."""
+    speaker = (speaker or "").strip()
+    if not speaker:
+        return False
+    cloud, device_id, _diag = _miot_credentials(hass, speaker)
+    if cloud is None or not device_id:
+        _LOGGER.warning("xiaomi_voice_bridge ai_music: no creds for %s", speaker)
+        return False
+
+    session = async_get_clientsession(hass)
+
+    # 1) LLM 解析意图（TTS 提示与解析并发，缩短首曲等待）
+    async def _say_thinking():
+        await _tts(hass, session, cloud, device_id, speaker, "让我想想")
+
+    llm_task = asyncio.ensure_future(_ask_llm(hass, command, cfg))
+    tts_task = asyncio.ensure_future(_say_thinking())
+    result, _ = await asyncio.gather(llm_task, tts_task, return_exceptions=True)
+
+    if not isinstance(result, dict) or not result:
+        await _tts(hass, session, cloud, device_id, speaker, "我没太听明白，换个说法试试")
+        return False
+
+    reply = result.get("reply") or "好的，这就为你播放"
+    candidates = result.get("songs") or []
+    if not candidates:
+        # 非听歌意图：只回答，不播放
+        await _tts(hass, session, cloud, device_id, speaker, reply)
+        return True
+
+    # 情绪感知：舒缓/治愈/低落等场景，钢琴版/纯音乐应优先而不是被剔除。
+    prefer_calm = wants_calm(command)
+
+    # 2) 先校验并推第一首，让声音尽快出来
+    first = None
+    remaining = list(candidates)
+    while remaining and first is None:
+        item = remaining.pop(0)
+        first = await _resolve_song(session, cfg, item["title"], item["artist"], prefer_calm)
+    if first is None:
+        await _tts(hass, session, cloud, device_id, speaker, "曲库里没找到合适的歌")
+        return False
+
+    # The LLM's reply replaces the generic "正在搜索" hint. Use a cfg copy with
+    # announce_mode=full so push_song speaks that reply (short mode would only
+    # say "稍后" and drop it).
+    announce_cfg = dict(cfg or {})
+    announce_cfg["announce_mode"] = "full"
+
+    from . import playlist_player
+    await playlist_player.stop_queue(hass, speaker)
+    ok = await push_song(
+        hass, session, announce_cfg, cloud, device_id, speaker, first,
+        announce=True, announcement=reply,
+    )
+    if not ok:
+        await asyncio.sleep(1.0)
+        ok = await push_song(
+            hass, session, announce_cfg, cloud, device_id, speaker, first,
+            announce=True, announcement=reply,
+        )
+    if ok:
+        playlist_player.start_resolved_queue(hass, speaker, [first], name="心情歌单")
+        # 3) 剩余歌曲后台校验并追加入队，不阻塞第一首播放
+        if remaining:
+            async def _fill():
+                extra = []
+                for item in remaining:
+                    song = await _resolve_song(session, cfg, item["title"], item["artist"], prefer_calm)
+                    if song and song["id"] != first["id"]:
+                        extra.append(song)
+                if extra:
+                    playlist_player.extend_queue(hass, speaker, extra)
+                    _LOGGER.info(
+                        "xiaomi_voice_bridge ai_music: appended %d songs to %s",
+                        len(extra), speaker,
+                    )
+                else:
+                    _LOGGER.info("xiaomi_voice_bridge ai_music: no extra songs resolved")
+
+            try:
+                hass.async_create_background_task(_fill(), "xiaomi_voice_bridge_llm_fill")
+            except AttributeError:
+                hass.async_create_task(_fill())
+    else:
+        await _tts(hass, session, cloud, device_id, speaker, "播放失败了，请稍后再试")
+    return ok

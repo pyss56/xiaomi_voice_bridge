@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Xiaomi Voice Bridge",
+        "description": "Choose which settings to configure.",
+        "menu_options": {
+          "main": "Voice playback (Subsonic / speakers / keywords)",
+          "llm": "AI music assistant (LLM switches & endpoint)"
+        }
+      },
+      "main": {
+        "title": "Xiaomi Voice Bridge",
         "description": "Configure Subsonic server and Xiaomi speakers for voice playback.",
         "data": {
           "base_url": "Subsonic REST base URL",
@@ -29,16 +37,31 @@
           "tts_tail_sec": "TTS tail wait seconds",
           "stream_bitrate": "Stream bitrate"
         }
+      },
+      "llm": {
+        "title": "AI music assistant",
+        "description": "Independent entry: LLM switches and endpoint. Leave endpoint blank to reuse HA's extended_openai_conversation config.",
+        "data": {
+          "llm_enabled": "Master switch: off disables all LLM features",
+          "llm_mood_enabled": "Mood fallback: build a playlist for 'I feel down, play something'",
+          "llm_miss_enabled": "Song no-match: let LLM pick from search results instead of playing the first hit",
+          "llm_base_url": "OpenAI-compatible API base URL (blank = reuse HA AI assistant)",
+          "llm_api_key": "API key (blank = reuse HA AI assistant)",
+          "llm_model": "Model name (default = follow HA AI assistant)",
+          "llm_timeout_sec": "Request timeout in seconds",
+          "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)"
+        }
       }
     },
     "abort": {
+      "already_configured": "Both the main and AI music assistant entries already exist.",
       "single_instance_allowed": "Only one Xiaomi Voice Bridge instance is allowed."
     }
   },
   "options": {
     "step": {
-      "init": {
-        "title": "Xiaomi Voice Bridge Options",
+      "main": {
+        "title": "Xiaomi Voice Bridge options",
         "data": {
           "base_url": "Subsonic REST base URL",
           "user": "Subsonic username",
@@ -63,6 +86,20 @@
           "tts_char_sec": "TTS seconds per character",
           "tts_tail_sec": "TTS tail wait seconds",
           "stream_bitrate": "Stream bitrate"
+        }
+      },
+      "llm": {
+        "title": "AI music assistant options",
+        "description": "Leave endpoint blank to reuse HA's extended_openai_conversation config.",
+        "data": {
+          "llm_enabled": "Master switch: off disables all LLM features",
+          "llm_mood_enabled": "Mood fallback: build a playlist",
+          "llm_miss_enabled": "Song no-match: LLM picks from search results",
+          "llm_base_url": "OpenAI-compatible API base URL (blank = reuse HA AI assistant)",
+          "llm_api_key": "API key (blank = reuse HA AI assistant)",
+          "llm_model": "Model name (default = follow HA AI assistant)",
+          "llm_timeout_sec": "Request timeout in seconds",
+          "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)"
         }
       }
     }

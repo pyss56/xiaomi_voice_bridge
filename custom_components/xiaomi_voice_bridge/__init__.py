@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -22,6 +23,17 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+
+# 部署侧可选模块：presence（爱快在场判定）属于本机部署代码，不在公开仓库中。
+# 缺少该文件时相关服务/端点/轮询自动跳过，其余功能不受影响。
+try:  # pragma: no cover - depends on the deployment, not the plugin
+    from . import cam_intercom, cam_live
+except ImportError:  # noqa: BLE001 - optional local extension
+    cam_intercom = cam_live = None
+try:  # pragma: no cover - deployment-side module, absent from the public repo
+    from . import presence
+except ImportError:  # noqa: BLE001 - optional local extension
+    presence = None
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,6 +69,15 @@ DEFAULT_CONFIG = {
     "tts_char_sec": 0.20,
     "tts_tail_sec": 0.4,
     "stream_bitrate": 128,
+    # ---- LLM 配置（独立 config entry: _entry_kind=llm）----
+    "llm_enabled": True,            # 总开关：关掉后所有 LLM 路径都不介入
+    "llm_mood_enabled": True,       # 情绪兜底："心情低落帮我放歌" -> 生成歌单
+    "llm_miss_enabled": True,       # 点歌无匹配 -> LLM 从候选里挑，替代取第一个
+    "llm_base_url": "",             # 留空则复用 HA extended_openai_conversation 的端点
+    "llm_api_key": "",              # 留空则复用 HA 的 key
+    "llm_model": "default",
+    "llm_timeout_sec": 8.0,
+    "llm_appliance_keywords": "",   # 额外家电词（逗号分隔），补充内置列表
 }
 WWW_DIR = "/config/www/xiaomi"
 DEFAULT_AUDIO_ID = "1732418460076477549"
@@ -447,11 +468,22 @@ async def _conversation_poller(hass):
 
 
 def _get_config(hass):
-    """Merge stored config-entry settings over defaults."""
+    """Merge all config entries (main + optional LLM entry) over defaults.
+
+    Config is split across two independent UI entries on purpose; downstream
+    modules still see one flat dict. The LLM entry only contributes llm_*
+    keys, so it cannot accidentally override Subsonic/speaker settings.
+    """
     cfg = dict(DEFAULT_CONFIG)
-    entry_cfg = hass.data.get(DOMAIN, {}).get("config")
+    store = hass.data.get(DOMAIN, {})
+    entry_cfg = store.get("config")
     if isinstance(entry_cfg, dict):
         cfg.update({k: v for k, v in entry_cfg.items() if k in DEFAULT_CONFIG and v not in (None, "")})
+    llm_cfg = store.get("llm_config")
+    if isinstance(llm_cfg, dict):
+        # Only accept keys that belong to the LLM namespace.
+        cfg.update({k: v for k, v in llm_cfg.items()
+                    if k in DEFAULT_CONFIG and k.startswith("llm_") and v not in (None, "")})
     # salt is generated at runtime, never read from stored config (old entries
     # may still hold an obsolete "your_salt" value — deliberately ignored).
     cfg["salt"] = _RUNTIME_SALT
@@ -462,6 +494,152 @@ PARSE_TIME_SCHEMA = vol.Schema({
     vol.Required("text"): cv.string,
     vol.Optional("now"): cv.string,
 })
+
+# ---- 控制台用的歌单 / 播放控制服务 ------------------------------------------
+# 面板（floorplan.html）直接调这三个服务，避免在前端重复实现 Subsonic 与 ubus。
+PLAY_PLAYLIST_SCHEMA = vol.Schema({
+    vol.Required("speaker"): cv.string,               # media_player.*_play_control
+    vol.Optional("playlist_id", default=""): cv.string,
+    vol.Optional("name", default=""): cv.string,       # 没给 id 时按名字找
+    vol.Optional("shuffle", default=False): cv.boolean,
+})
+
+LIST_PLAYLIST_SONGS_SCHEMA = vol.Schema({
+    vol.Required("playlist_id"): cv.string,
+    vol.Optional("limit", default=200): vol.Coerce(int),
+})
+
+MEDIA_CONTROL_SCHEMA = vol.Schema({
+    vol.Required("speaker"): cv.string,
+    vol.Required("action"): vol.In(
+        ["play", "pause", "toggle", "stop", "next", "previous"]
+    ),
+})
+
+
+async def _handle_list_playlists(call: ServiceCall) -> dict:
+    hass = call.hass
+    """返回 Subsonic 歌单列表（id / 名称 / 曲目数），供面板下拉选择。"""
+    from . import playlist_player as pp
+
+    cfg = _get_config(hass)
+    base = str(cfg.get("base_url") or "")
+    if not base or "example.com" in base:
+        return {"playlists": [], "error": "subsonic_not_configured"}
+    session = async_get_clientsession(hass)
+    plays = await pp._get_playlists_cached(hass, session, cfg)
+    out = []
+    for p in plays or []:
+        try:
+            out.append({
+                "id": str(p.get("id")),
+                "name": str(p.get("name") or "").strip(),
+                "songs": int(p.get("songCount") or 0),
+                "public": bool(p.get("public")),
+            })
+        except (TypeError, ValueError):
+            continue
+    # 自己的歌单放前面，其它（共享/榜单）按名字排
+    out.sort(key=lambda x: (not x["public"], x["songs"] == 0, x["name"]))
+    return {"playlists": out}
+
+
+async def _handle_list_playlist_songs(call: ServiceCall) -> dict:
+    hass = call.hass
+    """返回某个歌单里的曲目清单（标题 / 艺人 / 时长），供面板展开查看。"""
+    from . import playlist_player as pp
+
+    cfg = _get_config(hass)
+    pid = (call.data.get("playlist_id") or "").strip()
+    if not pid:
+        return {"songs": [], "total": 0, "error": "playlist_id_required"}
+    try:
+        limit = int(call.data.get("limit") or 200)
+    except (TypeError, ValueError):
+        limit = 200
+    limit = max(1, min(limit, 500))
+    session = async_get_clientsession(hass)
+    songs = await pp.playlist_songs(session, cfg, pid)
+    total = len(songs or [])
+    out = [
+        {
+            "title": s.get("title") or "",
+            "artist": s.get("artist") or "",
+            "duration": s.get("duration") or 0,
+        }
+        for s in (songs or [])[:limit]
+    ]
+    return {"songs": out, "total": total, "error": ""}
+
+
+async def _handle_play_playlist(call: ServiceCall) -> dict:
+    hass = call.hass
+    """在指定音箱上播放某个歌单（等价于语音「播放歌单 XXX」）。"""
+    from . import playlist_player as pp
+
+    cfg = _get_config(hass)
+    speaker = (call.data.get("speaker") or "").strip()
+    pid = (call.data.get("playlist_id") or "").strip()
+    name = (call.data.get("name") or "").strip()
+    if not speaker:
+        return {"ok": False, "error": "speaker_required"}
+    session = async_get_clientsession(hass)
+    if not pid:
+        found = await pp.find_playlist(hass, session, cfg, name) if name else None
+        if not found:
+            return {"ok": False, "error": "playlist_not_found", "name": name}
+        pid, canonical, _public = found
+        name = name or canonical
+    songs = await pp.playlist_songs(session, cfg, pid)
+    if not songs:
+        return {"ok": False, "error": "playlist_empty", "name": name}
+    ok = await pp.start_playlist(
+        hass, cfg, speaker, pid, name, songs,
+        shuffle=bool(call.data.get("shuffle")),
+    )
+    return {"ok": bool(ok), "name": name, "count": len(songs)}
+
+
+async def _handle_media_control(call: ServiceCall) -> dict:
+    hass = call.hass
+    """上一首 / 下一首 / 播放暂停 / 停止。
+
+    优先走歌单队列（能换到队列里的下一首）；没有队列时退回设备 ubus 的
+    播放操作，这样直接在小爱 App 里放歌也能切歌。
+    """
+    from . import music_player as mp
+    from . import playlist_player as pp
+
+    speaker = (call.data.get("speaker") or "").strip()
+    action = call.data.get("action")
+    if not speaker:
+        return {"ok": False, "error": "speaker_required"}
+
+    if action in ("next", "previous"):
+        phrase = "下一首" if action == "next" else "上一首"
+        if await pp.handle_command(hass, phrase, speaker):
+            return {"ok": True, "via": "queue", "action": action}
+
+    if action == "toggle":
+        st = hass.states.get(speaker)
+        action = "pause" if st is not None and st.state == "playing" else "play"
+
+    cloud, device_id, diag = mp._miot_credentials(hass, speaker)
+    if cloud is None or not device_id:
+        return {"ok": False, "error": "no_miot_device", "detail": str(diag)[:120]}
+    session = async_get_clientsession(hass)
+    # 不同固件接受的 action 名不一样，按可能性依次试，首个成功即可
+    tries = {
+        "next": ("next", "play_next"),
+        "previous": ("previous", "prev", "play_previous"),
+    }.get(action, (action,))
+    for act in tries:
+        try:
+            if await mp._ubus_play_operation(session, cloud, device_id, act):
+                return {"ok": True, "via": "ubus:" + act, "action": action}
+        except Exception as err:  # noqa: BLE001 - 只记录，继续试下一个名字
+            _LOGGER.debug("media_control %s %s failed: %s", speaker, act, err)
+    return {"ok": False, "error": "device_rejected", "action": action}
 
 
 async def _handle_parse_time(call: ServiceCall) -> dict:
@@ -548,9 +726,191 @@ def _speaker_for_trigger(hass, cfg, trigger_entity):
     return ""
 
 
+# ---------------------------------------------------------------------------
+# 控制台摄像头：事件快照列表 + 按需生成视频切片
+# 快照由 HA 自动化写入 /config/www/snaps/<YYYYMMDDHHMMSS>_<micro>.jpg；
+# 录像由 mibee-nvr 每小时合并为 h265 mp4，浏览器不能直接播，所以按需截取
+# 事件前后若干秒、转码成 h264 落到 /config/www/clips/ 再给前端播放。
+# ---------------------------------------------------------------------------
+_WWW = "/config/www"
+_SNAP_DIR = _WWW + "/snaps"
+_CLIP_DIR = _WWW + "/clips"
+_NVR_API = "http://127.0.0.1:9090"
+_NVR_AUTH = ("admin", "REDACTED")
+# 楼道摄像头 camera id -> 对应的 HA camera 实体（用于映射快照到录像）
+_CAM_IDS = {
+    "cam1": "cam-REDACTED-1",
+    "cam2": "cam-REDACTED-2",
+    "cam3": "cam-REDACTED-3",
+}
+
+
+def _snap_stamp(name: str) -> str:
+    """从 20261207190449_018135.jpg 取出 20261207190449。"""
+    base = str(name).split("/")[-1].split("?")[0]
+    m = re.match(r"(\d{14})", base)
+    return m.group(1) if m else ""
+
+
+async def _handle_list_camera_snaps(call: ServiceCall) -> dict:
+    """列出最近的摄像头事件快照。返回 [{name, stamp, time, url}, ...]。"""
+    import os
+    limit = min(int(call.data.get("limit", 24)), 60)
+    try:
+        names = await call.hass.async_add_executor_job(os.listdir, _SNAP_DIR)
+    except Exception as e:
+        return {"ok": False, "error": "listdir_failed", "detail": str(e)[:120], "snaps": []}
+    jpgs = [n for n in names if re.match(r"^\d{14}_\d{6}\.jpg$", n)]
+    jpgs.sort(reverse=True)
+    out = []
+    for n in jpgs[:limit]:
+        stamp = _snap_stamp(n)
+        # 文件名即本地时间：20261207190449 -> 2026-12-07 19:04:49
+        try:
+            t = datetime.strptime(stamp, "%Y%m%d%H%M%S").strftime("%m-%d %H:%M")
+        except Exception:
+            t = stamp
+        out.append({
+            "name": n,
+            "stamp": stamp,
+            "time": t,
+            "url": "/local/snaps/" + n,
+        })
+    return {"ok": True, "snaps": out}
+
+
+async def _handle_make_camera_clip(call: ServiceCall) -> dict:
+    """按快照时间戳截取一段事件视频（h264/mp4），返回可直接 <video> 播放的 URL。
+
+    优先复用已生成的切片；否则在 mibee-nvr 的小时录像里定位该时间点，
+    用 ffmpeg -ss 截取前后 6 秒并转成 h264。整个过程在 executor 里跑，
+    不阻塞 HA 事件循环。
+    """
+    import os
+    import subprocess
+
+    snap = str(call.data.get("snap") or "")
+    stamp = _snap_stamp(snap)
+    if not stamp:
+        return {"ok": False, "error": "bad_snap"}
+    cam = (call.data.get("cam") or "cam1").strip()
+    seconds = max(4, min(int(call.data.get("seconds", 12)), 40))
+
+    os.makedirs(_CLIP_DIR, exist_ok=True)
+    out_name = "clip_%s_%s.mp4" % (cam, stamp)
+    out_path = os.path.join(_CLIP_DIR, out_name)
+    if os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
+        return {"ok": True, "url": "/local/clips/" + out_name, "cached": True}
+
+    from datetime import timedelta, timezone
+    import urllib.request
+    import base64
+
+    def _api(path: str) -> str:
+        tok = base64.b64encode(("%s:%s" % _NVR_AUTH).encode()).decode()
+        req = urllib.request.Request(_NVR_API + path, headers={"Authorization": "Basic " + tok})
+        return urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "replace")
+
+    def _find_and_clip():
+        """在 mibee-nvr 的小时录像里定位事件时间点，下载该录像并用 ffmpeg 截取转码。"""
+        try:
+            local = datetime.strptime(stamp, "%Y%m%d%H%M%S")
+        except Exception:
+            return None, "bad_stamp"
+        # 快照时间戳是本地时间（UTC+8），NVR API 用 UTC
+        utc = local.replace(tzinfo=timezone(timedelta(hours=8))).astimezone(timezone.utc)
+        q = utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        cid = _CAM_IDS.get(cam, _CAM_IDS["cam1"])
+        # 查该时刻所在的录像（API 返回覆盖时间段的小时录像）
+        try:
+            data = json.loads(_api("/api/recordings?limit=8&camera_id=" + cid +
+                                   "&start=" + q + "&end=" + q))
+        except Exception as e:
+            return None, "api_failed:" + str(e)[:80]
+        recs = data.get("recordings", [])
+        if not recs:
+            # 放宽：查当天，再按时间挑最近的一条
+            try:
+                day0 = utc.strftime("%Y-%m-%dT00:00:00Z")
+                day1 = utc.strftime("%Y-%m-%dT23:59:59Z")
+                data = json.loads(_api("/api/recordings?limit=60&camera_id=" + cid +
+                                       "&start=" + day0 + "&end=" + day1))
+                recs = data.get("recordings", [])
+            except Exception:
+                recs = []
+        if not recs:
+            return None, "no_recording"
+
+        def _parse(ts):
+            try:
+                return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            except Exception:
+                return None
+
+        # 选覆盖该时刻的录像；否则取开始时间最接近的
+        def _score(r):
+            s = _parse(r.get("started_at") or "")
+            e = _parse(r.get("ended_at") or "")
+            if s and e and s <= utc <= e:
+                return 0
+            return abs((s - utc).total_seconds()) if s else 1e12
+
+        rec = min(recs, key=_score)
+        start = _parse(rec.get("started_at") or "")
+        if not start:
+            return None, "bad_recording_time"
+        offset = max(0, int((utc - start).total_seconds()) - seconds // 2)
+        rid = rec["id"]
+
+        # 下载录像到临时文件（HA 容器与 NVR 同网段，127.0.0.1:9090 可达）
+        tmp = out_path + ".src.mp4"
+        tok = base64.b64encode(("%s:%s" % _NVR_AUTH).encode()).decode()
+        req = urllib.request.Request(_NVR_API + "/api/recordings/" + str(rid) + "/download",
+                                     headers={"Authorization": "Basic " + tok})
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
+            while True:
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                f.write(chunk)
+
+        # 截取并转码为 h264（NVR 录像是 h265，浏览器不能直接播）
+        cmd = [
+            "/usr/bin/ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", str(offset), "-i", tmp, "-t", str(seconds),
+            "-vf", "scale='min(640,iw)':-2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
+            "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", out_path,
+        ]
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=120)
+            err = r.stderr.decode("utf-8", "replace")[-200:] if r.returncode != 0 else None
+        except Exception as e:
+            err = str(e)[:200]
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return (None if not err else None), err or "done"
+
+    result, info = await call.hass.async_add_executor_job(_find_and_clip)
+    if result is None and info != "done":
+        return {"ok": False, "error": info, "stamp": stamp, "cam": cam}
+    if not os.path.exists(out_path) or os.path.getsize(out_path) < 1024:
+        return {"ok": False, "error": "clip_empty", "detail": str(info)[:120]}
+    return {"ok": True, "url": "/local/clips/" + out_name, "cached": False, "stamp": stamp}
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.data.setdefault(DOMAIN, {})
-    await _load_state(hass)
+    # Services first, before any I/O: automations/scripts are validated against the
+    # service registry during the same startup. If we await the state store (or any
+    # network work) before registering, a restart can raise "unknown action
+    # xiaomi_voice_bridge.washer_start" repair issues for otherwise valid automations.
+    #
+    # Washer program control: set program/temperature/spin, then press start.
+    from . import washer
+    await washer.async_setup(hass)
     # Music playback (service + LAN stream view) lives in a separate module.
     # Import lazily: by now this module is fully initialized, so music_player's
     # `from . import ...` cannot create a circular import.
@@ -562,6 +922,69 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             DOMAIN, "parse_time", _handle_parse_time,
             schema=PARSE_TIME_SCHEMA,
             supports_response=SupportsResponse.ONLY,
+        )
+    # 控制台（floorplan.html）直接调用的歌单/播放控制服务
+    if not hass.services.has_service(DOMAIN, "list_playlists"):
+        hass.services.async_register(
+            DOMAIN, "list_playlists", _handle_list_playlists,
+            supports_response=SupportsResponse.ONLY,
+        )
+    if not hass.services.has_service(DOMAIN, "list_playlist_songs"):
+        hass.services.async_register(
+            DOMAIN, "list_playlist_songs", _handle_list_playlist_songs,
+            schema=LIST_PLAYLIST_SONGS_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
+    if not hass.services.has_service(DOMAIN, "play_playlist"):
+        hass.services.async_register(
+            DOMAIN, "play_playlist", _handle_play_playlist,
+            schema=PLAY_PLAYLIST_SCHEMA,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+    if not hass.services.has_service(DOMAIN, "media_control"):
+        hass.services.async_register(
+            DOMAIN, "media_control", _handle_media_control,
+            schema=MEDIA_CONTROL_SCHEMA,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+    # 摄像头事件快照 / 视频切片（控制台使用）
+    if not hass.services.has_service(DOMAIN, "list_camera_snaps"):
+        hass.services.async_register(
+            DOMAIN, "list_camera_snaps", _handle_list_camera_snaps,
+            supports_response=SupportsResponse.ONLY,
+        )
+    if not hass.services.has_service(DOMAIN, "make_camera_clip"):
+        hass.services.async_register(
+            DOMAIN, "make_camera_clip", _handle_make_camera_clip,
+            supports_response=SupportsResponse.ONLY,
+        )
+    # 家庭在场判定（爱快终端上下线记录）— 部署侧可选模块
+    if presence is not None:
+        await presence.async_setup_services(hass)
+    # 摄像头对讲 WS 代理 / 实时流 HTTP 端点：等 HA HTTP 起来后再挂路由
+    # （同源自 /api/*，HTTPS 复用反代）
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+    if not hass.data[DOMAIN].get("_cam_talk_hook"):
+        hass.data[DOMAIN]["_cam_talk_hook"] = True
+
+        async def _register_cam_talk(_event):
+            for mod, label in ((cam_intercom, "cam intercom proxy"),
+                               (cam_live, "cam live endpoint"),
+                               (presence, "presence endpoint")):
+                if mod is None:
+                    continue  # 部署侧模块缺失，跳过
+                try:
+                    await mod.register(hass)
+                except Exception as e:
+                    _LOGGER.warning("%s register failed: %s", label, e)
+
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _register_cam_talk)
+    # Only now touch the persistent store (file I/O) — services are already visible.
+    await _load_state(hass)
+    # 家庭在场状态：后台轮询爱快上下线记录，驱动 device_tracker 与 person 状态。
+    if presence is not None and not hass.data[DOMAIN].get("_presence_task"):
+        hass.data[DOMAIN]["_presence_task"] = hass.async_create_background_task(
+            presence.async_presence_poller(hass), "xiaomi_voice_bridge_presence_poller"
         )
     # Start the lightweight conversation poller once per HA run.
     # Use a background task so HA's bootstrap does not wait on this long-lived loop.
@@ -575,21 +998,52 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     return True
 
 
+def _entry_kind(entry):
+    """Which logical config does this UI entry carry? Defaults to the main one."""
+    return (entry.data or {}).get("_entry_kind", "main")
+
+
+def _has_local_platform(name):
+    """该平台模块是否随本次部署一起存在（部署侧模块不入公开仓库）。"""
+    base = os.path.dirname(__file__)
+    return os.path.isfile(os.path.join(base, name + ".py")) or os.path.isfile(
+        os.path.join(base, name, "__init__.py")
+    )
+
+
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
-    """Set up from a config entry (frontend config flow)."""
+    """Set up from a config entry (frontend config flow).
+
+    Two independent UI entries are supported: the main one (Subsonic/speakers/
+    keywords) and an optional LLM one. Both feed one flat config via
+    _get_config, but only the main entry owns the device_tracker platform.
+    """
     hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["config"] = {**entry.data, **entry.options}
+    kind = _entry_kind(entry)
+    merged = {**entry.data, **entry.options}
+    if kind == "llm":
+        hass.data[DOMAIN]["llm_config"] = merged
+    else:
+        hass.data[DOMAIN]["config"] = merged
     if not hass.services.has_service(DOMAIN, "play"):
         await async_setup(hass, {})
+    # 家庭在场状态：device_tracker 平台（绑定到 HA 的 person）
+    # 只由主条目 forward；LLM 条目复用同一批实体，不能重复建立。
+    # device_tracker.py 是部署侧模块，公开仓库不含它，缺失时跳过 forward。
+    if kind != "llm" and _has_local_platform("device_tracker"):
+        await hass.config_entries.async_forward_entry_setups(entry, ["device_tracker"])
     entry.async_on_unload(entry.add_update_listener(async_update_listener))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
-    hass.data.get(DOMAIN, {}).pop("config", None)
+    kind = _entry_kind(entry)
+    hass.data.get(DOMAIN, {}).pop("llm_config" if kind == "llm" else "config", None)
     return True
 
 
 async def async_update_listener(hass: HomeAssistant, entry) -> None:
     hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["config"] = {**entry.data, **entry.options}
+    kind = _entry_kind(entry)
+    merged = {**entry.data, **entry.options}
+    hass.data[DOMAIN]["llm_config" if kind == "llm" else "config"] = merged

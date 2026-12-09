@@ -2,6 +2,14 @@
   "config": {
     "step": {
       "user": {
+        "title": "Xiaomi Voice Bridge",
+        "description": "选择要配置的条目。",
+        "menu_options": {
+          "main": "语音点歌（Subsonic / 音箱 / 关键词）",
+          "llm": "AI 音乐助手（LLM 开关与配置）"
+        }
+      },
+      "main": {
         "title": "Xiaomi Voice Bridge 语音点歌",
         "description": "配置 Subsonic 服务器与用于语音点歌的小爱音箱。",
         "data": {
@@ -29,15 +37,30 @@
           "tts_tail_sec": "TTS 尾部等待秒数",
           "stream_bitrate": "音频码率"
         }
+      },
+      "llm": {
+        "title": "AI 音乐助手配置",
+        "description": "独立条目：控制 LLM 介入的开关与端点。端点留空则复用 HA 中 extended_openai_conversation 的配置。",
+        "data": {
+          "llm_enabled": "总开关：关闭后所有 LLM 功能都不介入",
+          "llm_mood_enabled": "情绪兜底：'心情低落帮我放歌' 这类话生成歌单",
+          "llm_miss_enabled": "点歌无匹配：让 LLM 从搜索结果里挑一首，替代取第一个",
+          "llm_base_url": "OpenAI 兼容 API 地址（留空复用 HA AI 助手）",
+          "llm_api_key": "API Key（留空复用 HA AI 助手）",
+          "llm_model": "模型名（default 跟随 HA AI 助手）",
+          "llm_timeout_sec": "请求超时秒数",
+          "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）"
+        }
       }
     },
     "abort": {
+      "already_configured": "主配置与 AI 音乐助手条目都已存在，无需重复添加。",
       "single_instance_allowed": "只允许配置一个 Xiaomi Voice Bridge 实例。"
     }
   },
   "options": {
     "step": {
-      "init": {
+      "main": {
         "title": "Xiaomi Voice Bridge 选项",
         "data": {
           "base_url": "Subsonic REST 地址",
@@ -63,6 +86,20 @@
           "tts_char_sec": "TTS 每字秒数",
           "tts_tail_sec": "TTS 尾部等待秒数",
           "stream_bitrate": "音频码率"
+        }
+      },
+      "llm": {
+        "title": "AI 音乐助手选项",
+        "description": "端点留空则复用 HA 中 extended_openai_conversation 的配置。",
+        "data": {
+          "llm_enabled": "总开关：关闭后所有 LLM 功能都不介入",
+          "llm_mood_enabled": "情绪兜底：生成歌单播放",
+          "llm_miss_enabled": "点歌无匹配：LLM 从搜索结果里挑一首",
+          "llm_base_url": "OpenAI 兼容 API 地址（留空复用 HA AI 助手）",
+          "llm_api_key": "API Key（留空复用 HA AI 助手）",
+          "llm_model": "模型名（default 跟随 HA AI 助手）",
+          "llm_timeout_sec": "请求超时秒数",
+          "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）"
         }
       }
     }
