@@ -289,8 +289,9 @@ class PresenceManager:
     def _get_ikuai_credentials(self) -> tuple[str, str]:
         """爱快的地址与令牌。
 
-        优先「爱快在场」条目里显式填的，留空则复用 ``ikuai_connect`` 集成——
-        同一台路由器的令牌没必要维护两份。都没有就返回空，由调用方停用。
+        优先「爱快在场」条目里显式填的，留空则借读 ``ikuai_connect`` 集成——
+        同一台路由器的令牌没必要维护两份。``ikuai_source`` 指定跟哪个条目
+        （空 = 自动取第一个可用的）；都没有就返回空，由调用方停用。
         """
         from . import site_config
 
@@ -299,15 +300,14 @@ class PresenceManager:
         token = str(cfg.get("token") or "").strip()
         if host and token:
             return host.rstrip("/"), token
-        try:
-            for entry in self.hass.config_entries.async_entries("ikuai_connect"):
-                data = getattr(entry, "data", None) or {}
-                e_host = str(data.get("host") or "").strip()
-                e_token = str(data.get("token") or "").strip()
-                if e_host and e_token:
-                    return e_host.rstrip("/"), e_token
-        except Exception as e:  # noqa: BLE001
-            _LOGGER.debug("presence: 读取 ikuai_connect 配置失败: %s", e)
+        for entry in site_config.source_candidates(
+            self.hass, "ikuai_connect", cfg.get("source")
+        ):
+            data = getattr(entry, "data", None) or {}
+            e_host = str(data.get("host") or "").strip()
+            e_token = str(data.get("token") or "").strip()
+            if e_host and e_token:
+                return e_host.rstrip("/"), e_token
         return "", ""
 
     # ---------- 拉取爱快数据 ----------

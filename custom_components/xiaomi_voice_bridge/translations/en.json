@@ -43,8 +43,9 @@
       },
       "llm": {
         "title": "AI music assistant",
-        "description": "Independent entry: LLM switches and endpoint. Leave endpoint blank to reuse HA's extended_openai_conversation config.",
+        "description": "Independent entry: LLM switches and endpoint. Leave endpoint/key blank to follow the selected data source (default: HA's extended_openai_conversation config); filling them overrides it.",
         "data": {
+          "llm_source": "Data source: which AI assistant entry to borrow the endpoint/key from (empty = first one)",
           "llm_enabled": "Master switch: off disables all LLM features",
           "llm_mood_enabled": "Mood fallback: build a playlist for 'I feel down, play something'",
           "llm_miss_enabled": "Song no-match: let LLM pick from search results instead of playing the first hit",
@@ -79,8 +80,9 @@
       },
       "presence": {
         "title": "iKuai presence (optional)",
-        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token reuse the ikuai_connect integration.",
+        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token follow the selected iKuai entry (default: the ikuai_connect integration).",
         "data": {
+          "ikuai_source": "Data source: which iKuai integration entry to borrow host/token from (empty = first one)",
           "ikuai_host": "iKuai base URL (e.g. https://192.168.1.1; empty = reuse ikuai_connect)",
           "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
           "home_window_min": "At-home window in minutes (default 10)",
@@ -125,8 +127,9 @@
       },
       "llm": {
         "title": "AI music assistant options",
-        "description": "Leave endpoint blank to reuse HA's extended_openai_conversation config.",
+        "description": "Leave endpoint/key blank to follow the selected data source (default: HA's extended_openai_conversation config); filling them overrides it.",
         "data": {
+          "llm_source": "Data source: which AI assistant entry to borrow the endpoint/key from (empty = first one)",
           "llm_enabled": "Master switch: off disables all LLM features",
           "llm_mood_enabled": "Mood fallback: build a playlist",
           "llm_miss_enabled": "Song no-match: LLM picks from search results",
@@ -159,8 +162,9 @@
       },
       "presence": {
         "title": "iKuai presence options",
-        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token reuse the ikuai_connect integration.",
+        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token follow the selected iKuai entry (default: the ikuai_connect integration).",
         "data": {
+          "ikuai_source": "Data source: which iKuai integration entry to borrow host/token from (empty = first one)",
           "ikuai_host": "iKuai base URL (e.g. https://192.168.1.1; empty = reuse ikuai_connect)",
           "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
           "home_window_min": "At-home window in minutes (default 10)",

@@ -43,8 +43,9 @@
       },
       "llm": {
         "title": "AI 音乐助手配置",
-        "description": "独立条目：控制 LLM 介入的开关与端点。端点留空则复用 HA 中 extended_openai_conversation 的配置。",
+        "description": "独立条目：控制 LLM 介入的开关与端点。端点/密钥留空即跟随所选数据源（默认复用 HA 中 extended_openai_conversation 的配置），填入则覆盖。",
         "data": {
+          "llm_source": "数据源：跟随哪个 AI 助手条目（空 = 自动取第一个）",
           "llm_enabled": "总开关：关闭后所有 LLM 功能都不介入",
           "llm_mood_enabled": "情绪兜底：'心情低落帮我放歌' 这类话生成歌单",
           "llm_miss_enabled": "点歌无匹配：让 LLM 从搜索结果里挑一首，替代取第一个",
@@ -79,8 +80,9 @@
       },
       "presence": {
         "title": "爱快在场（iKuai）",
-        "description": "只在有爱快（iKuai）路由器时添加：本项只读爱快的终端在线快照与上下线记录（/api/v4.0/monitoring/clients-online、/api/v4.0/log/terminal-presence），没有替代数据源。不加这个条目，在场服务、HTTP 端点与轮询都不注册。地址/令牌留空则复用 ikuai_connect 集成。",
+        "description": "只在有爱快（iKuai）路由器时添加：本项只读爱快的终端在线快照与上下线记录（/api/v4.0/monitoring/clients-online、/api/v4.0/log/terminal-presence），没有替代数据源。不加这个条目，在场服务、HTTP 端点与轮询都不注册。地址/令牌留空即跟随所选爱快条目（默认复用 ikuai_connect 集成），不必重复填写。",
         "data": {
+          "ikuai_source": "数据源：跟随哪个爱快集成条目（空 = 自动取第一个）",
           "ikuai_host": "爱快地址（如 https://192.168.1.1，留空复用 ikuai_connect）",
           "ikuai_token": "爱快 API 令牌（留空复用 ikuai_connect）",
           "home_window_min": "人在家判定窗口（分钟，默认 10）",
@@ -125,8 +127,9 @@
       },
       "llm": {
         "title": "AI 音乐助手选项",
-        "description": "端点留空则复用 HA 中 extended_openai_conversation 的配置。",
+        "description": "端点/密钥留空即跟随所选数据源（默认复用 HA 中 extended_openai_conversation 的配置），填入则覆盖。",
         "data": {
+          "llm_source": "数据源：跟随哪个 AI 助手条目（空 = 自动取第一个）",
           "llm_enabled": "总开关：关闭后所有 LLM 功能都不介入",
           "llm_mood_enabled": "情绪兜底：生成歌单播放",
           "llm_miss_enabled": "点歌无匹配：LLM 从搜索结果里挑一首",
@@ -159,8 +162,9 @@
       },
       "presence": {
         "title": "爱快在场选项",
-        "description": "只在有爱快（iKuai）路由器时添加：本项只读爱快的终端在线快照与上下线记录（/api/v4.0/monitoring/clients-online、/api/v4.0/log/terminal-presence），没有替代数据源。不加这个条目，在场服务、HTTP 端点与轮询都不注册。地址/令牌留空则复用 ikuai_connect 集成。",
+        "description": "只在有爱快（iKuai）路由器时添加：本项只读爱快的终端在线快照与上下线记录（/api/v4.0/monitoring/clients-online、/api/v4.0/log/terminal-presence），没有替代数据源。不加这个条目，在场服务、HTTP 端点与轮询都不注册。地址/令牌留空即跟随所选爱快条目（默认复用 ikuai_connect 集成），不必重复填写。",
         "data": {
+          "ikuai_source": "数据源：跟随哪个爱快集成条目（空 = 自动取第一个）",
           "ikuai_host": "爱快地址（如 https://192.168.1.1，留空复用 ikuai_connect）",
           "ikuai_token": "爱快 API 令牌（留空复用 ikuai_connect）",
           "home_window_min": "人在家判定窗口（分钟，默认 10）",

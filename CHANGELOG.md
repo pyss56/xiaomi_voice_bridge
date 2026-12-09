@@ -3,6 +3,35 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-09 — 1.4.2
+
+Borrowed config becomes an explicit reference instead of an implicit
+"first entry of that domain".
+
+The LLM entry and the presence entry both reused another integration's
+credentials when their own fields were blank — `extended_openai_conversation`
+and `ikuai_connect` respectively. That still holds, but which entry gets read
+was invisible and always "the first one".
+
+- **New "data source" dropdown** in both entries. It lists the sibling
+  integration's configured entries and stores the chosen `entry_id`; the
+  credentials themselves stay in that one place. Blank = automatic, which
+  keeps the old behaviour, so no migration is needed.
+- **Explicit means explicit.** Picking an entry makes only that one a
+  candidate; if its key/token is empty the feature degrades and says so
+  instead of silently reading a different entry.
+- **Deleted source is handled.** If the referenced entry disappears, the
+  runtime logs a warning and falls back to automatic; the form also reopens on
+  "automatic" rather than failing validation with a stale id.
+- **Missing credentials now warn once**, naming what was missing and where it
+  looked, instead of a bare "no LLM endpoint/key configured" per call.
+- Creating a presence entry no longer copies the router address into the form
+  when `ikuai_connect` exists — it just follows it.
+- `site_config` gains `source_entries` / `source_options` / `source_candidates`.
+- No `dependencies` in the manifest: requiring `ikuai_connect` would make the
+  integration uninstallable for everyone without that router. Manual values
+  still work when the sibling integration is absent.
+
 ## 2026-12-09 — 1.4.1
 
 Presence becomes an optional config entry, ships in the repo, and is configured

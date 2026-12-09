@@ -111,13 +111,44 @@ def _as_bitrate(value):
         return int(DEFAULT_CONFIG["stream_bitrate"])
 
 
-def _llm_schema(current):
+def _source_field(hass, domain, field, current):
+    """「数据源」下拉：空值 = 自动，其余是对方集成条目的 entry_id。
+
+    凭据（端点/密钥、路由地址/令牌）仍只存在对方集成里，这里只选跟随谁，
+    避免同一份配置在插件里再存一遍。
+    """
+    from . import site_config
+
+    options = site_config.source_options(hass, domain)
+    values = {o["value"] for o in options}
+    selected = str((current or {}).get(field) or "")
+    if selected not in values:
+        # 选定的条目已被删除：回显「自动」，也接受旧值提交后回退成「自动」，
+        # 免得表单报 "not in options" 让人无从下手。
+        selected = ""
+
+    def _clean(value):
+        text = str(value or "")
+        return text if text in values else ""
+
+    return {
+        vol.Optional(field, default=selected): vol.All(
+            _clean,
+            selector.SelectSelector(
+                selector.SelectSelectorConfig(options=options, mode="dropdown")
+            ),
+        )
+    }
+
+
+def _llm_schema(current, hass):
     """Schema for the independent 'AI 音乐助手' config entry."""
     cur = {**DEFAULT_CONFIG, **(current or {})}
     return vol.Schema({
         vol.Optional("llm_enabled", default=bool(cur["llm_enabled"])): bool,
         vol.Optional("llm_mood_enabled", default=bool(cur["llm_mood_enabled"])): bool,
         vol.Optional("llm_miss_enabled", default=bool(cur["llm_miss_enabled"])): bool,
+        **_source_field(hass, "extended_openai_conversation", "llm_source", cur),
         vol.Optional("llm_base_url", default=cur.get("llm_base_url", "")): str,
         vol.Optional("llm_api_key", default=cur.get("llm_api_key", "")): selector.selector(
             {"text": {"type": "password"}}
@@ -163,7 +194,7 @@ def _washer_schema(current):
     })
 
 
-def _presence_schema(current):
+def _presence_schema(current, hass):
     """Schema for the optional '爱快在场' entry."""
     cur = current or {}
     try:
@@ -171,6 +202,7 @@ def _presence_schema(current):
     except (TypeError, ValueError):
         minutes = 10.0
     return vol.Schema({
+        **_source_field(hass, "ikuai_connect", "ikuai_source", cur),
         vol.Optional("ikuai_host", default=str(cur.get("ikuai_host") or "")): str,
         vol.Optional("ikuai_token", default=str(cur.get("ikuai_token") or "")): selector.selector(
             {"text": {"type": "password"}}
@@ -219,27 +251,29 @@ def _washer_defaults(hass):
 
 
 def _presence_defaults(hass):
-    """新建「爱快在场」条目时预填：本机 local_site 的成员 + 爱快地址。"""
-    out = {"ikuai_host": "", "ikuai_token": "", "home_window_min": 10.0, "members": ""}
+    """新建「爱快在场」条目时的预填值。
+
+    装了 ``ikuai_connect`` 就默认跟随它（地址/令牌不再复制一份），
+    没装才用本机 ``local_site.PRESENCE`` 里的地址与令牌兜底。
+    """
+    out = {
+        "ikuai_source": "",
+        "ikuai_host": "",
+        "ikuai_token": "",
+        "home_window_min": 10.0,
+        "members": "",
+    }
     try:
         from . import site_config
 
         site = site_config.presence(hass) or {}
         out["members"] = site_config.dump_members(site.get("members"))
-        out["ikuai_host"] = site.get("host") or ""
-        out["ikuai_token"] = site.get("token") or ""
         out["home_window_min"] = round(float(site.get("home_window") or 600) / 60, 1)
+        if not site_config.source_entries(hass, "ikuai_connect"):
+            out["ikuai_host"] = site.get("host") or ""
+            out["ikuai_token"] = site.get("token") or ""
     except Exception:  # noqa: BLE001 - 预填失败就用空表单
         pass
-    if not out["ikuai_host"]:
-        # 装了 ikuai_connect 的话把地址带过来，令牌留空即可复用它
-        try:
-            for entry in hass.config_entries.async_entries("ikuai_connect"):
-                out["ikuai_host"] = str((entry.data or {}).get("host") or "")
-                if out["ikuai_host"]:
-                    break
-        except Exception:  # noqa: BLE001
-            pass
     return out
 
 
@@ -353,7 +387,7 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if "llm" in self._kinds():
             return self.async_abort(reason="already_configured")
         if user_input is None:
-            return self.async_show_form(step_id="llm", data_schema=_llm_schema(DEFAULT_CONFIG))
+            return self.async_show_form(step_id="llm", data_schema=_llm_schema(DEFAULT_CONFIG, self.hass))
         data = {**user_input, "_entry_kind": "llm"}
         return self.async_create_entry(title="Xiaomi Voice Bridge · AI 音乐助手", data=data)
 
@@ -389,7 +423,7 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="already_configured")
         if user_input is None:
             return self.async_show_form(
-                step_id="presence", data_schema=_presence_schema(_presence_defaults(self.hass))
+                step_id="presence", data_schema=_presence_schema(_presence_defaults(self.hass), self.hass)
             )
         data = {**user_input, "_entry_kind": "presence"}
         return self.async_create_entry(title="Xiaomi Voice Bridge · 爱快在场", data=data)
@@ -424,7 +458,7 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
     async def async_step_llm(self, user_input=None):
         if user_input is None:
             current = {**DEFAULT_CONFIG, **self.config_entry.data, **self.config_entry.options}
-            return self.async_show_form(step_id="llm", data_schema=_llm_schema(current))
+            return self.async_show_form(step_id="llm", data_schema=_llm_schema(current, self.hass))
         return self.async_create_entry(title="", data=user_input)
 
     async def async_step_camera(self, user_input=None):
@@ -442,5 +476,5 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
     async def async_step_presence(self, user_input=None):
         if user_input is None:
             current = {**self.config_entry.data, **self.config_entry.options}
-            return self.async_show_form(step_id="presence", data_schema=_presence_schema(current))
+            return self.async_show_form(step_id="presence", data_schema=_presence_schema(current, self.hass))
         return self.async_create_entry(title="", data=user_input)

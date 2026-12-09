@@ -11,6 +11,10 @@
 """
 from __future__ import annotations
 
+import logging
+
+_LOGGER = logging.getLogger(__name__)
+
 DOMAIN = "xiaomi_voice_bridge"
 
 # 爱快在线的默认判定窗口（分钟）：与爱快集成自带的建议一致。
@@ -46,6 +50,57 @@ def _entry(hass, kind):
             continue
         return {**data, **(getattr(entry, "options", None) or {})}
     return cfg if isinstance(cfg, dict) else {}
+
+
+# ---- 外部数据源（软引用） ----------------------------------------------------
+# 凭据类配置不重复维护：条目里只记「跟随哪个条目」（存对方的 entry_id），真实
+# 地址/令牌仍只存在对方集成里（ikuai_connect、extended_openai_conversation）。
+# 空值 = 自动，取该集成的第一个条目——与旧行为一致，只是现在界面上看得见、
+# 也能显式指定。两处都不硬依赖：对方的集成没装时，自己填一份也能用。
+
+
+def source_entries(hass, domain):
+    """列出某个集成已配置的条目，供「数据源」下拉与解析使用。"""
+    try:
+        entries = hass.config_entries.async_entries(domain)
+    except Exception as err:  # noqa: BLE001 - 单测/未初始化时可能没有 config_entries
+        _LOGGER.debug("%s: 读取 %s 的条目失败: %s", DOMAIN, domain, err)
+        return []
+    return list(entries or [])
+
+
+def source_options(hass, domain, auto_label="自动（第一个）"):
+    """「数据源」下拉的选项：空值表示自动，其余是对方条目的 entry_id。"""
+    options = [{"value": "", "label": auto_label}]
+    for entry in source_entries(hass, domain):
+        entry_id = str(getattr(entry, "entry_id", "") or "")
+        if not entry_id:
+            continue
+        options.append({"value": entry_id, "label": str(getattr(entry, "title", "") or entry_id)})
+    return options
+
+
+def source_candidates(hass, domain, wanted=""):
+    """按「数据源」选择返回候选条目（调用方按顺序取第一个可用的）。
+
+    - 未选（空值）：返回该集成的全部条目，保持「自动取第一个可用」的旧语义；
+    - 选定：只返回那一个。既然人明确指了某个条目，就不该悄悄换成别的；
+    - 选定的条目已被删除：退回自动并告警一次——否则用户只会看到功能突然停摆。
+    """
+    entries = source_entries(hass, domain)
+    wanted = str(wanted or "").strip()
+    if not wanted:
+        return entries
+    for entry in entries:
+        if str(getattr(entry, "entry_id", "")) == wanted:
+            return [entry]
+    _LOGGER.warning(
+        "%s: 选定的数据源条目已不存在（%s 里找不到 %s），改为自动选择",
+        DOMAIN,
+        domain,
+        wanted,
+    )
+    return entries
 
 
 def parse_map(text):
@@ -206,19 +261,21 @@ def presence(hass):
     「我有一台爱快，要开在场判定」。
 
     数据只可能来自爱快：``host``/``token`` 留空时由 presence.py 复用
-    ``ikuai_connect`` 集成的凭据，两者都没有就直接停用，不再有硬编码兜底。
+    ``ikuai_connect`` 集成的凭据（``source`` 指定跟哪个条目，空 = 自动），
+    两者都没有就直接停用，不再有硬编码兜底。
     """
     cfg = _base("presence", "PRESENCE")
     entry = _entry(hass, "presence")
     out = {
         "host": str(cfg.get("host") or "").strip(),
         "token": str(cfg.get("token") or "").strip(),
+        "source": str(cfg.get("source") or "").strip(),
         "home_window": int(cfg.get("home_window") or DEFAULT_HOME_WINDOW_MIN * 60),
         "members": list(cfg.get("members") or []),
     }
     if not entry:
         return out
-    for src, dst in (("ikuai_host", "host"), ("ikuai_token", "token")):
+    for src, dst in (("ikuai_host", "host"), ("ikuai_token", "token"), ("ikuai_source", "source")):
         value = str(entry.get(src) or "").strip()
         if value:
             out[dst] = value

@@ -277,14 +277,25 @@ def pick_song(song_list, title, artist, prefer_calm=False):
     }
 
 
+_LLM_MISSING_WARNED = False
+
+
 def _llm_settings(hass, cfg):
-    """Reuse the HA conversation agent's one-api credentials when available."""
+    """LLM 端点/密钥/模型：条目里填的优先，留空则按「数据源」借读另一个集成。
+
+    ``llm_source`` 是该条目里选的 ``extended_openai_conversation`` 条目 id；
+    空 = 自动（取第一个可用的），与旧行为一致。凭据不复制，只在使用时借读。
+    """
+    from . import site_config
+
     base = str((cfg or {}).get("llm_base_url") or "").strip().rstrip("/")
     key = str((cfg or {}).get("llm_api_key") or "").strip()
     model = str((cfg or {}).get("llm_model") or "default").strip() or "default"
     try:
-        for entry in hass.config_entries.async_entries("extended_openai_conversation"):
-            data = dict(entry.data or {})
+        for entry in site_config.source_candidates(
+            hass, "extended_openai_conversation", (cfg or {}).get("llm_source")
+        ):
+            data = dict(getattr(entry, "data", None) or {})
             if not base:
                 base = str(data.get("base_url") or "").strip().rstrip("/")
             if not key:
@@ -292,7 +303,8 @@ def _llm_settings(hass, cfg):
             entry_model = str(data.get("model") or "").strip()
             if entry_model and model == "default":
                 model = entry_model
-            break
+            if base and key:
+                break
     except Exception as err:  # noqa: BLE001 - config entry lookup is best effort
         _LOGGER.debug("xiaomi_voice_bridge ai_music: config entry lookup failed: %s", err)
     return base, key, model
@@ -300,9 +312,17 @@ def _llm_settings(hass, cfg):
 
 async def _llm_chat(hass, cfg, system, user, temperature=0.4):
     """One-shot chat completion. Returns raw content string or None."""
+    global _LLM_MISSING_WARNED
+
     base, key, model = _llm_settings(hass, cfg)
     if not base or not key:
-        _LOGGER.warning("xiaomi_voice_bridge ai_music: no LLM endpoint/key configured")
+        if not _LLM_MISSING_WARNED:
+            _LLM_MISSING_WARNED = True
+            _LOGGER.warning(
+                "xiaomi_voice_bridge ai_music: LLM 端点/密钥缺失——「AI 音乐助手」条目里"
+                "没填，也没找到可借读的 extended_openai_conversation 条目（或其选定的"
+                "数据源已不存在），LLM 相关功能暂不介入"
+            )
         return None
     timeout = 8.0
     try:

@@ -76,6 +76,7 @@ DEFAULT_CONFIG = {
     "llm_miss_enabled": True,       # 点歌无匹配 -> LLM 从候选里挑，替代取第一个
     "llm_base_url": "",             # 留空则复用 HA extended_openai_conversation 的端点
     "llm_api_key": "",              # 留空则复用 HA 的 key
+    "llm_source": "",               # 跟随哪个 extended_openai_conversation 条目（空 = 自动第一个）
     "llm_model": "default",
     "llm_timeout_sec": 8.0,
     "llm_appliance_keywords": "",   # 额外家电词（逗号分隔），补充内置列表
