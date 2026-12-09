@@ -3,7 +3,7 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
-## 2026-12-09 — 1.5.1
+## 2026-12-09 — 1.5.2
 
 Private site config survives an update now.
 
