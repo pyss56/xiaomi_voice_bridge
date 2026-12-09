@@ -3,7 +3,7 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
-## 2026-12-09 — 1.4.0
+## 2026-12-09 — 1.4.1
 
 Presence becomes an optional config entry, ships in the repo, and is configured
 entirely from the UI.
