@@ -84,7 +84,7 @@
           "ikuai_host": "爱快地址（如 https://10.3.3.1，留空复用 ikuai_connect）",
           "ikuai_token": "爱快 API 令牌（留空复用 ikuai_connect）",
           "home_window_min": "人在家判定窗口（分钟，默认 10）",
-          "members": "成员（一行一人：id | 显示名 | person_id | mac=xx; term=备注名; model=机型\n例：pavel | Pavel | pavel | mac=12:8b:68:31:d2:e3; model=荣耀100"
+          "members": "成员与设备绑定（一行一人）：person 或自定义名 = mac=..; term=备注名; model=机型\n左边写 person.zhangsan 的 zhangsan 会自动绑定该 person 并沿用其名字；没有对应 person 实体的（如 奶奶）就写名字，左边即显示名。\n例：zhangsan = mac=aa:bb:cc:00:11:22; model=某品牌手机\n　　奶奶 = mac=aa:bb:cc:00:11:44"
         }
       }
     },
@@ -164,7 +164,7 @@
           "ikuai_host": "爱快地址（如 https://10.3.3.1，留空复用 ikuai_connect）",
           "ikuai_token": "爱快 API 令牌（留空复用 ikuai_connect）",
           "home_window_min": "人在家判定窗口（分钟，默认 10）",
-          "members": "成员（一行一人：id | 显示名 | person_id | mac=xx; term=备注名; model=机型\n例：pavel | Pavel | pavel | mac=12:8b:68:31:d2:e3; model=荣耀100"
+          "members": "成员与设备绑定（一行一人）：person 或自定义名 = mac=..; term=备注名; model=机型\n左边写 person.zhangsan 的 zhangsan 会自动绑定该 person 并沿用其名字；没有对应 person 实体的（如 奶奶）就写名字，左边即显示名。\n例：zhangsan = mac=aa:bb:cc:00:11:22; model=某品牌手机\n　　奶奶 = mac=aa:bb:cc:00:11:44"
         }
       }
     }

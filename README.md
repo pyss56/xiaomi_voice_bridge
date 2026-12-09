@@ -15,15 +15,38 @@ Home Assistant 自定义集成，实现以下功能：
 - `appliance_time.py` — 纯 Python 实现的中文时间短语解析器，供 `parse_time` 调用（仅用标准库，可单元测试）。
 - `washer.py` — `washer_start` 服务（洗衣程序 / 水温 / 转速 / 水位，可 dry-run 试算）。
 - `cam_live.py`、`cam_intercom.py` — 摄像头抓拍片段与门铃对讲相关服务。
+- `presence.py` — 爱快（iKuai）在场判定：读路由器的终端在线快照与上下线记录，算出每人 `online` / `home`；HTTP 端点 `/api/xiaomi_voice_bridge/presence`。
+- `device_tracker.py` — 把在场判定暴露成 HA 原生 `device_tracker`，并按 person id 自动绑定到 `person.*`。
 - `site_config.py` — 站点配置解析：条目 → `local_site.py` → 空，统一给摄像头 / 洗衣机 / 爱快在场用。
 
 > **站点私有配置放在 `local_site.py`**（已 gitignore）：NVR 地址/账号、摄像头 ID、go2rtc 流名、洗衣机设备 id 等。
 > 该文件不存在时摄像头端点、对讲代理、洗衣机默认程序查询自动跳过，其余功能照常。
->
-> `presence.py`（爱快在场判定）与 `device_tracker.py` 属于**部署侧代码，不在本仓库**。
-> 在场判定由「爱快在场」条目启用（`_entry_kind=presence`）：它只读爱快路由器的终端在线快照与上下线记录，
-> 没有替代数据源，所以**没条目就没有在场服务、HTTP 端点与轮询**（`local_site.PRESENCE` 只用来预填新建条目的表单）。
-> 条目里的爱快地址/令牌留空时复用 `ikuai_connect` 集成，两者都没有则直接停用，代码里不再有任何兜底凭据。
+
+## 爱快在场（可选条目）
+
+只对接爱快（iKuai）路由器的两个接口，没有替代数据源，所以**加了条目才有这项功能**：
+
+- `/api/v4.0/monitoring/clients-online` — 终端在线快照
+- `/api/v4.0/log/terminal-presence` — 上下线记录（`timestamp + online_time == logout_time`）
+
+不加「爱快在场」条目时，`get_presence` / `set_presence_devices` 服务、HTTP 端点、30 秒轮询和 `device_tracker` 实体都不会创建。
+地址/令牌留空则复用 `ikuai_connect` 集成，两者都没有就直接停用（代码里没有任何兜底凭据）。
+
+**人 ↔ 设备绑定**在条目的「成员」字段里配，一行一人：
+
+```
+zhangsan = mac=aa:bb:cc:00:11:22; model=某品牌手机
+lisi     = mac=aa:bb:cc:00:11:33; model=iPhone
+奶奶      = mac=aa:bb:cc:00:11:44
+```
+
+- 左边写 `person.zhangsan` 的 `zhangsan`：自动绑定该 person，显示名沿用它的友好名；
+- 左边写没有对应 person 实体的名字（如「奶奶」）：就当普通成员，左边即显示名；
+- 右边是设备特征，`mac`（精确）、`term`（爱快备注名）、`model`（机型）任一命中即算这台设备；
+  一台设备换了私有地址就多写一条 `mac=`，同一个人可以写多台设备。
+
+判定口径：`online` = 此刻真的连着路由器；`home` = 最近 `home_window_min`（默认 10 分钟）内有过上线活动。
+后者才是「人在家」的判据 —— 手机省电策略会每隔一两分钟掉线重连，只看瞬时在线会大量误报。
 
 ## 语音指令
 

@@ -209,3 +209,25 @@ make_camera_clip:
           min: 4
           max: 40
           mode: box
+
+get_presence:
+  name: 查询在场状态
+  description: 返回 who-is-home（爱快终端判定）：anyone_home、每人 home/online、最近上线时间、命中的设备。需要「爱快在场」条目已配置。
+  fields:
+    force:
+      name: 跳过缓存
+      description: 忽略 30 秒缓存，立即去爱快拉一次
+      required: false
+      selector:
+        boolean:
+
+set_presence_devices:
+  name: 临时调整在场成员
+  description: 覆盖内存里的成员/设备绑定（重启或改条目后回到配置）。配置入口是「爱快在场」条目的成员字段，这里只用于临时改。
+  fields:
+    members:
+      name: 成员列表
+      description: 每项含 id / name / person（可选）/ devices；devices 每项是一条特征：mac、term（爱快备注名）或 model（机型）
+      required: true
+      selector:
+        object:

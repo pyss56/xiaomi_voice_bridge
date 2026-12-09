@@ -2,7 +2,6 @@
 import hashlib
 import json
 import logging
-import os
 import urllib.parse
 import voluptuous as vol
 
@@ -162,15 +161,6 @@ def _washer_schema(current):
         vol.Optional("device_id", default=str(cur.get("device_id") or "")): str,
         vol.Optional("program_entity", default=cur.get("program_entity", "")): str,
     })
-
-
-def _presence_module_present():
-    """presence 模块是否随本次部署存在。
-
-    这个模块只对接爱快（iKuai），且不在公开仓库里；文件不存在时菜单里
-    不出现这一项——装了插件却没这个模块的用户不会看到半残的入口。
-    """
-    return os.path.isfile(os.path.join(os.path.dirname(__file__), "presence.py"))
 
 
 def _presence_schema(current):
@@ -343,8 +333,6 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if "main" not in kinds:
             return await self.async_step_main(user_input)
         options = [k for k in ("llm", "camera", "washer", "presence") if k not in kinds]
-        if not _presence_module_present():
-            options = [k for k in options if k != "presence"]
         if not options:
             return self.async_abort(reason="already_configured")
         return self.async_show_menu(step_id="user", menu_options=options)

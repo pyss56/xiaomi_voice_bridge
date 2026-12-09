@@ -5,30 +5,34 @@ the install/usage surface; the "why" lives here.
 
 ## 2026-12-09 — 1.4.0
 
-Presence joins the entry-gated family, and the entry says out loud that it is
-iKuai-specific.
+Presence becomes an optional config entry, ships in the repo, and is configured
+entirely from the UI.
 
-- **Presence is now a config entry** (`_entry_kind=presence`, 爱快在场). Before,
-  presence was "on" for anyone whose deployment happened to include
-  `presence.py`: a 30s poller started at every boot with no way to switch it off
-  from the UI. Now the entry is the switch — without it there is no poller, no
-  `/api/xiaomi_voice_bridge/presence` endpoint (it returns 404) and no
-  `get_presence` / `set_presence_devices` services.
-- **iKuai is stated explicitly.** The entry is named after the router because
-  that is the only data source: `/api/v4.0/monitoring/clients-online` and
-  `/api/v4.0/log/terminal-presence`. Fields are `ikuai_host` / `ikuai_token`
-  (empty = reuse the `ikuai_connect` integration), `home_window_min`, and a
-  member list, one member per line:
-  `id | 显示名 | person_id | mac=xx; term=备注名; model=机型`.
+- **Entry-gated.** Presence used to be "on" for anyone whose deployment happened
+  to contain `presence.py`: a 30s poller started at every boot, with no switch
+  in the UI. Now the 爱快在场 entry is the switch — without it there is no
+  poller, no `/api/xiaomi_voice_bridge/presence` (404), no `get_presence` /
+  `set_presence_devices` services, and no `device_tracker` entities.
+- **`presence.py` and `device_tracker.py` are now part of the integration.**
+  They contain no site data: the two iKuai endpoints are read-only public API
+  paths, and everything deployment-specific (router address, token, member/MAC
+  bindings) lives in the entry.
+- **Human ↔ MAC binding is configuration**, one member per line:
+  `zhangsan = mac=aa:bb:cc:00:11:22; model=某品牌手机`. The left side is a person
+  object id (`zhangsan` → `person.zhangsan`, name inherited from it) or, for people
+  without a person entity, just a display name. The right side takes `mac`,
+  `term` (iKuai comment) and `model`; any match identifies the device, and one
+  member may list several devices.
 - **No hardcoded fallback credentials.** `presence.py` used to fall back to a
-  literal LAN address and API token. That fallback is gone: entry → `ikuai_connect`
+  literal LAN address and API token. Resolution is now entry → `ikuai_connect`
   → disabled, with a single warning instead of a guess.
-- **Members live in configuration**, not in code: they come from the entry (or
-  prefill from an untracked `local_site.PRESENCE`), and editing them rebuilds the
-  `device_tracker` entities immediately instead of on the next restart.
-- `site_config._entry()` now also reads the config-entry registry, so a platform
-  set up before its sibling entry (device_tracker vs. the presence entry) no
-  longer sees an empty config depending on load order.
+- **Members no longer live in code.** Edits rebuild the `device_tracker`
+  entities immediately instead of on the next restart, and the last member
+  removed stops the poller on its own.
+- `site_config._entry()` also reads the config-entry registry, so a platform set
+  up before its sibling entry (device_tracker vs. the presence entry) no longer
+  sees an empty config depending on load order.
+- `local_site.PRESENCE` (untracked) is only used to prefill the new entry form.
 
 ## 2026-12-09 — 1.3.0
 

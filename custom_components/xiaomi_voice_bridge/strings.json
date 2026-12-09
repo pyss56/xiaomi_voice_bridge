@@ -84,7 +84,7 @@
           "ikuai_host": "iKuai base URL (e.g. https://10.3.3.1; empty = reuse ikuai_connect)",
           "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
           "home_window_min": "At-home window in minutes (default 10)",
-          "members": "Members, one per line: id | name | person_id | mac=xx; term=comment; model=model\ne.g. pavel | Pavel | pavel | mac=12:8b:68:31:d2:e3; model=Honor 100"
+          "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
         }
       }
     },
@@ -164,7 +164,7 @@
           "ikuai_host": "iKuai base URL (e.g. https://10.3.3.1; empty = reuse ikuai_connect)",
           "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
           "home_window_min": "At-home window in minutes (default 10)",
-          "members": "Members, one per line: id | name | person_id | mac=xx; term=comment; model=model\ne.g. pavel | Pavel | pavel | mac=12:8b:68:31:d2:e3; model=Honor 100"
+          "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
         }
       }
     }

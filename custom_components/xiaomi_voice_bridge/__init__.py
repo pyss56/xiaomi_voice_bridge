@@ -24,13 +24,14 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-# 部署侧可选模块：presence（爱快在场判定）属于本机部署代码，不在公开仓库中。
-# 缺少该文件时相关服务/端点/轮询自动跳过，其余功能不受影响。
+# 可选模块：摄像头 / 在场判定。两者都随集成发布，但对手工裁掉或升级不完整的
+# 部署保持容错——导入失败时相关服务、端点、轮询自动跳过，其余功能不受影响。
+# 在场判定只对接爱快（iKuai），是否启用由「爱快在场」条目决定。
 try:  # pragma: no cover - depends on the deployment, not the plugin
     from . import cam_intercom, cam_live
 except ImportError:  # noqa: BLE001 - optional local extension
     cam_intercom = cam_live = None
-try:  # pragma: no cover - deployment-side module, absent from the public repo
+try:  # pragma: no cover - optional module
     from . import presence
 except ImportError:  # noqa: BLE001 - optional local extension
     presence = None
@@ -1102,7 +1103,7 @@ def _entry_kind(entry):
 
 
 def _has_local_platform(name):
-    """该平台模块是否随本次部署一起存在（部署侧模块不入公开仓库）。"""
+    """该平台模块是否存在（device_tracker 随集成发布，缺失时跳过 forward）。"""
     base = os.path.dirname(__file__)
     return os.path.isfile(os.path.join(base, name + ".py")) or os.path.isfile(
         os.path.join(base, name, "__init__.py")

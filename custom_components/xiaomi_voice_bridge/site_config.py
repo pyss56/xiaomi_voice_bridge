@@ -72,50 +72,47 @@ def dump_map(mapping):
 
 
 # ---- 在场成员：一行一人 ------------------------------------------------------
-# 格式：id | 显示名 | person_id | mac=xx; term=备注名; model=机型
-#   - 第四段是「设备特征」，任意一条命中即认为是这台设备；
-#   - 特征键只有 mac / term / model 三个，其它键忽略；
-#   - person 段可留空（该成员只出现在面板上，不绑定 HA 的 person）。
+# 格式：<person 或自定义名> = mac=xx; term=备注名; model=机型
+#   - 左边是 HA 的 person 实体名（person.zhangsan 就写 zhangsan）。存在该 person 时
+#     自动绑定并把它的友好名当显示名；不存在就当普通成员，左边即显示名。
+#   - 右边是「设备特征」，任意一条命中即认为是这台设备；
+#   - 特征键只有 mac / term / model 三个，其它键忽略。
 _DEVICE_KEYS = ("mac", "term", "model")
 
 
 def parse_members(text):
-    """把成员文本解析成 ``PresenceManager`` 用的成员列表。"""
+    """把成员文本解析成 ``PresenceManager`` 用的成员列表。
+
+    解析只做语法层面的活：``person`` 先按左边原样填，是否真的存在由
+    PresenceManager 在运行期用 ``hass.states`` 判定（纯函数便于单测）。
+    """
     members = []
-    raw = str(text or "").replace("｜", "|")
+    raw = str(text or "")
     for line in raw.splitlines():
         line = line.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or "=" not in line:
             continue
-        parts = [p.strip() for p in line.split("|")]
-        if len(parts) < 2:
+        key, _, spec = line.partition("=")
+        key = key.strip()
+        if not key:
             continue
-        member_id, name = parts[0], parts[1]
-        if not member_id:
-            continue
-        rest = parts[2:]
-        person = ""
-        # 三段写法（省略 person）时第三段就是设备特征，靠 "=" 判断。
-        if rest and "=" not in rest[0]:
-            person = rest[0]
-            rest = rest[1:]
         devices = []
-        for chunk in " ; ".join(rest).replace("；", ";").split(";"):
+        for chunk in spec.replace("；", ";").split(";"):
             chunk = chunk.strip()
             if not chunk or "=" not in chunk:
                 continue
-            key, value = chunk.split("=", 1)
-            key, value = key.strip().lower(), value.strip()
-            if key in _DEVICE_KEYS and value:
-                devices.append({key: value})
+            name, value = chunk.split("=", 1)
+            name, value = name.strip().lower(), value.strip()
+            if name in _DEVICE_KEYS and value:
+                devices.append({name: value})
         if not devices:
             # 一条设备特征都没认出来：这行写错了，跳过而不是留个永远不在家的成员。
             continue
         members.append(
             {
-                "id": member_id,
-                "name": name or member_id,
-                "person": person,
+                "id": key,
+                "name": "",
+                "person": key,
                 "devices": devices,
             }
         )
@@ -129,11 +126,12 @@ def dump_members(members):
         specs = "; ".join(
             f"{k}={v}" for d in (m.get("devices") or []) for k, v in d.items() if v
         )
-        lines.append(
-            " | ".join(
-                [str(m.get("id") or ""), str(m.get("name") or ""), str(m.get("person") or ""), specs]
-            ).rstrip(" |")
-        )
+        if not specs:
+            continue
+        key = str(m.get("person") or m.get("name") or m.get("id") or "").strip()
+        if not key:
+            continue
+        lines.append(f"{key} = {specs}")
     return "\n".join(lines)
 
 
