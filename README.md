@@ -93,6 +93,8 @@ rm -rf <HA_CONFIG>/custom_components/xiaomi_voice_bridge/__pycache__
 
 真实凭证始终存放在 HA 本地 `.storage` 中，不会出现在本仓库。
 
+改过 `translations/*.json` 后必须重启 HA，否则配置界面还是旧文案。客户端还会再缓存一层：手机 App 里新增的配置项可能显示成**空行**（只有箭头没有文字），彻底退出 App 重开、或 App 里「设置 → 疑难解答 → 重置前端缓存」即可恢复。判断是缓存还是真缺文案：菜单项数量对、但文字全空，就是缓存。
+
 ## 发布流程
 
 Marketplace 安装基于版本号：单纯 push 新 commit 不会触发更新，必须创建 **tag 等于 `manifest.json` 中 `version` 的 GitHub Release**。
