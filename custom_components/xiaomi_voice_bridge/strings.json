@@ -81,7 +81,7 @@
         "title": "iKuai presence (optional)",
         "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token reuse the ikuai_connect integration.",
         "data": {
-          "ikuai_host": "iKuai base URL (e.g. https://10.3.3.1; empty = reuse ikuai_connect)",
+          "ikuai_host": "iKuai base URL (e.g. https://192.168.1.1; empty = reuse ikuai_connect)",
           "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
           "home_window_min": "At-home window in minutes (default 10)",
           "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
@@ -161,7 +161,7 @@
         "title": "iKuai presence options",
         "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token reuse the ikuai_connect integration.",
         "data": {
-          "ikuai_host": "iKuai base URL (e.g. https://10.3.3.1; empty = reuse ikuai_connect)",
+          "ikuai_host": "iKuai base URL (e.g. https://192.168.1.1; empty = reuse ikuai_connect)",
           "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
           "home_window_min": "At-home window in minutes (default 10)",
           "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
