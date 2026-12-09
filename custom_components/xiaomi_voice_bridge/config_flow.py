@@ -123,20 +123,17 @@ def _source_field(hass, domain, field, current):
     values = {o["value"] for o in options}
     selected = str((current or {}).get(field) or "")
     if selected not in values:
-        # 选定的条目已被删除：回显「自动」，也接受旧值提交后回退成「自动」，
-        # 免得表单报 "not in options" 让人无从下手。
+        # 选定的条目已被删除：回显「自动」，免得表单打开就是个不存在的值。
         selected = ""
 
-    def _clean(value):
-        text = str(value or "")
-        return text if text in values else ""
-
+    # 注意：这里只能用「裸」selector 作为校验器。外面再套 vol.All(_clean, ...)
+    # 会让前端拿不到 schema —— HA 要把 schema 序列化成文本框/下拉描述，
+    # 遇到裸函数会抛 ValueError: unable to serialize schema（条目点进去直接 500）。
+    # 代价：如果表单打开期间条目恰好被删，提交会报 "not a valid option"；
+    # 重新打开表单就是「自动」，比整页打不开好。
     return {
-        vol.Optional(field, default=selected): vol.All(
-            _clean,
-            selector.SelectSelector(
-                selector.SelectSelectorConfig(options=options, mode="dropdown")
-            ),
+        vol.Optional(field, default=selected): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=options, mode="dropdown")
         )
     }
 

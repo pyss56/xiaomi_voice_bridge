@@ -3,6 +3,35 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-09 — 1.4.3
+
+Two real bugs behind "the add-entry page is empty" and "tapping two of the rows
+errors out". Both were in 1.4.2, and only one of them was mine.
+
+**Chinese UI never loaded.** HA resolves a translation file by literal language
+code — `helpers/translation.py` does `file_name = f"{language}.json"` — and
+Simplified Chinese is `zh-Hans`, not `zh`. The integration shipped
+`translations/zh.json`, so nothing ever matched it: the menu returned four
+option keys and the frontend had no labels to render them with, leaving four
+arrows pointing at nothing. Renamed to `translations/zh-Hans.json`, matching
+every other custom integration on the same host (`ikuai_connect`,
+`xiaomi_miot`, `xiaomi_home`). `en.json` was correct all along, which is why
+the failure only showed up in Chinese.
+
+**The data-source dropdown broke the form.** 1.4.3's new field validated with
+`vol.All(_clean, SelectSelector)`. HA serialises the schema to describe each
+field to the frontend, and `probatio` refuses to serialise a bare callable:
+`ValueError: unable to serialize schema: <function _source_field.<locals>._clean>`,
+raised inside the HTTP handler, so opening the LLM or presence step returned a
+500 and the app showed a generic error. Any `vol.All` wrapping a plain function
+hits this; the validation is now a plain `SelectSelector` and the default is
+sanitised when the form is built instead. Covered by a serialisation check that
+runs the real `probatio.to_field_list` inside the HA container, since the local
+unit tests never touch that path.
+
+Deploying either fix needs an HA restart; the app also caches the translation
+bundle, so a stale row of labels can survive one reload.
+
 ## 2026-12-09 — 1.4.2
 
 Borrowed config becomes an explicit reference instead of an implicit
