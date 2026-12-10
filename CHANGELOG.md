@@ -3,6 +3,13 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-10 — 1.5.4
+
+Rename the config entry title from "Xiaomi Voice Bridge 语音点歌" to "音桥".
+Cosmetic only — no data model, service, or option key changed. Existing entries
+were renamed in-place via the HA config-entry API; new entries get the short
+title from `config_flow.py` and the `main` step translation.
+
 ## 2026-12-10 — 1.5.3
 
 Washer configuration moves into the integration entry itself.
