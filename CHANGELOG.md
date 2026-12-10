@@ -3,6 +3,27 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-10 — 1.5.3
+
+Washer configuration moves into the integration entry itself.
+
+The washer used to read a single `device_id` and a default-program helper from
+`local_site.py`, and the list of selectable programs was hand-maintained in
+`configuration.yaml` (which had drifted out of sync with the canonical list in
+the code). This release makes the config entry the source of truth:
+
+- **Device dropdown**: washers are discovered from the `midea` integration
+  (DB models with `_build_washing_data`); pick as many as you like. Multiple
+  washers are now supported.
+- **Per-device program dropdown**: each selected device gets its own default
+  program, chosen from the canonical `PROGRAM_CHOICES` list in `washer.py`
+  (single source of truth, no more hand-copied YAML options). "跟随机器" keeps
+  the panel's last setting.
+- The program is only a fallback when a voice command says just "启动洗衣机"
+  without naming a program; explicit programs ("标准洗", ...) are unaffected.
+- Old `device_id` / `program_entity` fields and `local_site.py` still work as a
+  migration fallback until you save the "洗衣机" options page once.
+
 ## 2026-12-09 — 1.5.2
 
 Private site config survives an update now.
