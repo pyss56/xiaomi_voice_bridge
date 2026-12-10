@@ -454,7 +454,7 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             current = dict(DEFAULT_CONFIG)
             pl_opts = await _playlist_options(self.hass, current)
             return self.async_show_form(step_id="main", data_schema=_schema(self.hass, current, pl_opts))
-        return self.async_create_entry(title="Xiaomi Voice Bridge 语音点歌", data=dict(user_input))
+        return self.async_create_entry(title="音桥", data=dict(user_input))
 
     @staticmethod
     @callback

@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "main": {
-        "title": "Xiaomi Voice Bridge 语音点歌",
+        "title": "音桥",
         "description": "配置 Subsonic 服务器与用于语音点歌的小爱音箱。",
         "data": {
           "base_url": "Subsonic REST 地址（如 https://music.example.com/rest）",

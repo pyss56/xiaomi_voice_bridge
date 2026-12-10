@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "main": {
-        "title": "Xiaomi Voice Bridge 语音点歌",
+        "title": "音桥",
         "description": "Configure Subsonic server and Xiaomi speakers for voice playback.",
         "data": {
           "base_url": "Subsonic REST base URL",
