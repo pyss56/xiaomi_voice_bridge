@@ -183,14 +183,84 @@ def _camera_schema(current):
     })
 
 
-def _washer_schema(current):
-    """Schema for the optional '洗衣机' entry."""
+def _washer_device_options(hass):
+    """「洗衣机设备」下拉：从 midea 集成动态枚举 DB 机型，多选。
+
+    value 是 midealocal device_id 字符串，label 用条目标题，重名时带上 id。
+    不手填 id——装了几台就列几台，转型升级后默认全选第一台。
+    """
+    from . import site_config
+
+    devices = site_config.washer_devices(hass) or []
+    options = []
+    for d in devices:
+        did = str(d.get("device_id") or "").strip()
+        if not did:
+            continue
+        name = str(d.get("name") or f"洗衣机 {did}")
+        label = name if did not in name else f"{name}（{did}）"
+        options.append({"value": did, "label": label})
+    if not options:
+        options = [{"value": "", "label": "（未在 midea 集成里发现洗衣机）"}]
+    return options
+
+
+def _washer_program_options():
+    """「默认程序」下拉：从 washer.py 的规范清单生成，避免各处抄写。"""
+    from .washer import PROGRAM_CHOICES
+
+    options = [{"value": "", "label": "跟随机器（沿用面板上次设置）"}]
+    for key, name in PROGRAM_CHOICES.items():
+        options.append({"value": key, "label": name})
+    return options
+
+
+def _washer_schema(hass, current):
+    """洗衣机配置：设备多选 + 每台设备的默认程序下拉 + 总开关。
+
+    每台设备的默认程序字段名是 ``program__<device_id>``（双下划线分隔），
+    保存时打包成 ``washer_devices`` JSON 存进 options，界面上每台一行两个
+    控件：勾哪几台 + 各自默认程序。
+    """
+    from . import site_config
+
     cur = current or {}
-    return vol.Schema({
+    devices = site_config.washer_devices(hass) or []
+    device_opts = _washer_device_options(hass)
+    valid = {o["value"] for o in device_opts}
+    selected = {str(d.get("device_id")) for d in devices} & valid
+
+    schema = {
         vol.Optional("washer_enabled", default=bool(cur.get("washer_enabled", True))): bool,
-        vol.Optional("device_id", default=str(cur.get("device_id") or "")): str,
-        vol.Optional("program_entity", default=cur.get("program_entity", "")): str,
-    })
+        vol.Optional("washer_devices", default=sorted(selected)): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=device_opts, multiple=True, mode="list")
+        ),
+    }
+    # 每台被选中的设备给一个程序下拉（避免显示没勾的设备的字段）。
+    program_opts = _washer_program_options()
+    for did in sorted(selected):
+        key = f"program__{did}"
+        cur_prog = ""
+        for d in devices:
+            if str(d.get("device_id")) == did:
+                cur_prog = str(d.get("program") or "")
+                break
+        # 兼容老 helper：清单里没存程序时，回显 program_entity 当前值对应的程序名。
+        if not cur_prog:
+            site = site_config.washer(hass) or {}
+            entity = site.get("program_entity") or ""
+            if entity and (helper := hass.states.get(entity)):
+                state = (helper.state or "").strip()
+                if state and state.lower() not in ("跟随机器", "跟随", "unknown", "unavailable", ""):
+                    from .washer import PROGRAM_ALIASES
+                    cur_prog = PROGRAM_ALIASES.get(state, "")
+        valid_progs = {o["value"] for o in program_opts}
+        if cur_prog not in valid_progs:
+            cur_prog = ""
+        schema[vol.Optional(key, default=cur_prog)] = selector.SelectSelector(
+            selector.SelectSelectorConfig(options=program_opts, mode="dropdown")
+        )
+    return vol.Schema(schema)
 
 
 def _presence_schema(current, hass):
@@ -238,6 +308,7 @@ def _camera_defaults(hass):
 
 
 def _washer_defaults(hass):
+    """保留函数以兼容可能的外部调用；新 schema 直接从 site_config 读实际值。"""
     try:
         from . import site_config
 
@@ -427,9 +498,25 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_washer(self, user_input=None):
         if user_input is None:
-            current = {**_washer_defaults(self.hass), **self._stored()}
-            return self.async_show_form(step_id="washer", data_schema=_washer_schema(current))
-        return await self._save(user_input)
+            return self.async_show_form(
+                step_id="washer", data_schema=_washer_schema(self.hass, self._stored())
+            )
+        # 把「设备多选 + 每台程序下拉」的提交打包成一个 washer_devices JSON，
+        # 并清掉散落的 program__* 字段，避免 options 越存越乱。
+        data = dict(user_input)
+        selected = list(data.pop("washer_devices", []) or [])
+        devices = []
+        for did in selected:
+            devices.append({
+                "device_id": str(did),
+                "program": str(data.pop(f"program__{did}", "") or ""),
+            })
+        # 清掉其余没被选中的 program__* 键。
+        for key in list(data):
+            if key.startswith("program__"):
+                data.pop(key, None)
+        data["washer_devices"] = json.dumps(devices, ensure_ascii=False)
+        return await self._save(data)
 
     async def async_step_presence(self, user_input=None):
         if user_input is None:

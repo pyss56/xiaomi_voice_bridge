@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -281,26 +282,108 @@ def cam_live(hass):
     }
 
 
-def washer(hass):
-    """洗衣机：midealocal device_id 与默认程序 helper 实体。
+def washer_devices(hass):
+    """洗衣机设备清单（支持多台）：从 midea 集成里枚举 DB 机型洗衣机。
 
-    条目里的空值不覆盖本机配置，也不塞进结果——否则「填了开关但没填设备」
-    会被当成已配置，导致 washer_start 服务被无谓注册。
+    返回一个列表，每项 ``{device_id, name, program}``：
+      - ``device_id``：midealocal 的整数设备 id（下拉的 value）；
+      - ``name``：条目标题，供界面显示；
+      - ``program``：该设备单独配的默认程序（中文名或 key，空 = 跟随机器）。
+
+    设备从 ``midea`` 条目动态发现（有 ``_build_washing_data`` 的即 DB 机型），
+    不需要手填 id；选了哪些、每台默认程序是什么，都存进音桥条目的 options。
+    老的 ``device_id`` / ``program_entity`` 单设备字段仍然认，作为没有清单时的
+    平滑迁移来源——升级后第一次进「洗衣机」配置页保存一次即可转正。
+    """
+    entry = _entry(hass)
+    if not _switched_on(entry, "washer_enabled"):
+        return []
+
+    # 1) 新格式：options 里的设备清单（JSON 文本，形如
+    #    [{"device_id":"1099512602335","program":"标准洗"}, ...]）。
+    selected = []
+    if entry:
+        raw = entry.get("washer_devices")
+        if raw:
+            try:
+                parsed = json.loads(raw) if isinstance(raw, str) else raw
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        if not isinstance(item, dict):
+                            continue
+                        did = str(item.get("device_id") or "").strip()
+                        if did:
+                            selected.append({
+                                "device_id": did,
+                                "program": str(item.get("program") or "").strip(),
+                            })
+            except (TypeError, ValueError) as err:
+                _LOGGER.warning("washer_devices: 解析设备清单失败: %s", err)
+
+    # 2) 可用设备池：从 midea 条目动态发现。
+    pool = {}
+    try:
+        entries = hass.config_entries.async_entries("midea")
+    except Exception:  # noqa: BLE001 - 单测/未初始化时可能没有 config_entries
+        entries = []
+    for mentry in entries or []:
+        device = getattr(mentry, "runtime_data", None)
+        if device is None or not hasattr(device, "_build_washing_data"):
+            continue
+        did = getattr(device, "device_id", None)
+        if did is None:
+            continue
+        pool[str(did)] = str(getattr(mentry, "title", "") or f"洗衣机 {did}")
+
+    out = []
+    if selected:
+        for item in selected:
+            did = item["device_id"]
+            out.append({
+                "device_id": did,
+                "name": pool.get(did, item.get("name") or f"洗衣机 {did}"),
+                "program": item["program"],
+            })
+        return out
+
+    # 3) 迁移兜底：没有清单时，用老的单设备字段 / local_site.py 的值。
+    cfg = _base("washer", "WASHER")
+    legacy_id = str(cfg.get("device_id") or "")
+    if entry:
+        legacy_id = str(entry.get("device_id") or legacy_id)
+    if legacy_id and legacy_id not in ("None", ""):
+        return [{
+            "device_id": legacy_id,
+            "name": pool.get(legacy_id, f"洗衣机 {legacy_id}"),
+            "program": str((entry or {}).get("default_program") or ""),
+        }]
+    # 连老字段都没有：给发现到的第一台，保证界面能选中、服务能注册。
+    if pool:
+        did = next(iter(pool))
+        return [{"device_id": did, "name": pool[did], "program": ""}]
+    return []
+
+
+def washer(hass):
+    """洗衣机主设备（向后兼容）：返回第一台设备的 device_id 与默认程序。
+
+    老代码只认 ``device_id`` / ``program_entity`` 两个键；这里从新的设备清单
+    里取第一台填进去，保证升级后旧的调用方（含 local_site 依赖）照常工作。
     """
     cfg = _base("washer", "WASHER")
     entry = _entry(hass)
     if not _switched_on(entry, "washer_enabled"):
         return {}
-    if not entry:
-        return cfg
     out = dict(cfg)
-    raw_id = entry.get("device_id")
-    if raw_id not in (None, ""):
+    devices = washer_devices(hass)
+    if devices:
+        raw_id = devices[0].get("device_id")
         try:
             out["device_id"] = int(raw_id)
         except (TypeError, ValueError):
             pass
-    entity = str(entry.get("program_entity") or "").strip()
+        out["default_program"] = devices[0].get("program") or ""
+    entity = str((entry or {}).get("program_entity") or "").strip()
     if entity:
         out["program_entity"] = entity
     return out

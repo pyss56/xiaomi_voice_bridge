@@ -73,6 +73,30 @@ PROGRAM_ALIASES = {
 }
 _PROGRAM_KEYS = set(PROGRAM_ALIASES.values())
 
+# 规范程序清单：key -> 中文名。这是「下拉里有哪些程序」的单一来源，
+# config_flow 直接读它生成选项，避免 YAML/自动化/界面各抄一份。
+PROGRAM_CHOICES = {
+    "standard": "标准洗",
+    "fast_wash": "快洗",
+    "fast_wash_30": "快洗30",
+    "water_mixed_wash": "混合洗",
+    "cotton": "棉麻",
+    "wool": "羊毛",
+    "big": "大件",
+    "down_jacket": "羽绒服",
+    "remove_mite_wash": "除螨",
+    "air_wash": "空气洗",
+    "single_dehytration": "单脱水",
+    "rinsing_dehydration": "漂洗脱水",
+    "night_fresh_wash": "夜间洗",
+    "silk": "丝绸",
+    "jean": "牛仔",
+    "sport_clothes": "运动服",
+    "baby_clothes": "婴儿",
+    "intelligent": "强力",
+    "self_wash_5": "桶自洁",
+}
+
 _TEMPERATURES = {"0", "20", "30", "40", "60", "70", "95", "default"}
 _SPINS = {"0", "400", "600", "800", "1000", "1200", "1400", "1600", "default"}
 _WATER_LEVELS = {"low", "mid", "high", "auto", "default"}
@@ -182,21 +206,43 @@ async def _handle_washer_start(hass: HomeAssistant, call: ServiceCall) -> dict:
     data = dict(call.data)
     from . import site_config
 
-    site = site_config.washer(hass) or {}
+    devices = site_config.washer_devices(hass) or []
+    wanted_id = data.get("device_id")
 
-    device = _find_device(hass, data.get("device_id") or site.get("device_id"))
+    # 没指定 device_id 时用清单里的第一台；指定了自己不在清单里也允许直连，
+    # 保证老的自动化（只传 device_id）和临时调用不会被配置挡住。
+    if wanted_id is None and devices:
+        try:
+            wanted_id = int(devices[0]["device_id"])
+        except (TypeError, ValueError, KeyError):
+            wanted_id = None
+    device = _find_device(hass, wanted_id)
     if device is None:
         raise HomeAssistantError("没有找到美的洗衣机设备（midea DB）")
 
+    # 找到这台设备在清单里的那一项，取它单独配的默认程序。
+    dev_cfg = {}
+    real_id = getattr(device, "device_id", None)
+    for item in devices:
+        if str(item.get("device_id")) in (str(wanted_id), str(real_id)):
+            dev_cfg = item
+            break
+
     overrides = _overrides(data)
 
-    # No explicit program -> fall back to the default-program helper (if configured).
-    program_entity = site.get("program_entity") or ""
-    if "program" not in overrides and program_entity:
-        helper = hass.states.get(program_entity)
-        state = (helper.state if helper else "").strip()
-        if state and state.lower() not in _FOLLOW_MACHINE:
-            overrides["program"] = _program_key(state)
+    # 没显式传程序时，按优先级兜底：该设备配置的默认程序 -> 老 helper 实体。
+    if "program" not in overrides:
+        configured = str(dev_cfg.get("program") or "").strip()
+        if configured and configured.lower() not in _FOLLOW_MACHINE:
+            overrides["program"] = _program_key(configured)
+        else:
+            site = site_config.washer(hass) or {}
+            program_entity = site.get("program_entity") or ""
+            if program_entity:
+                helper = hass.states.get(program_entity)
+                state = (helper.state if helper else "").strip()
+                if state and state.lower() not in _FOLLOW_MACHINE:
+                    overrides["program"] = _program_key(state)
 
     if data.get("dry_run"):
         payload = _build_payload(device, overrides)

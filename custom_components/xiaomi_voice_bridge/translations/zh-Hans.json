@@ -63,8 +63,7 @@
         "title": "洗衣机（可选）",
         "description": "只有接了美的 midealocal（DB 机型）才需要添加。不添加这个条目时，washer_start 服务不会注册。",
         "data": {
-          "device_id": "midealocal 设备 id（留空则用第一台 DB 机型）",
-          "program_entity": "默认程序 helper（如 input_select.washer_default_program，可留空）"
+          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）"
         }
       },
       "presence": {
@@ -156,10 +155,10 @@
       },
       "washer": {
         "title": "洗衣机选项",
+        "description": "设备从 midea 集成里自动发现，勾选要纳入的洗衣机；每台各自选一个默认程序（仅在语音只说「启动洗衣机」、没说具体程序时生效；说「标准洗」等具体程序不受影响）。选「跟随机器」则沿用面板上次设置。",
         "data": {
           "washer_enabled": "启用洗衣机",
-          "device_id": "midealocal 设备 id（留空则用第一台 DB 机型）",
-          "program_entity": "默认程序 helper（如 input_select.washer_default_program，可留空）"
+          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）"
         }
       },
       "presence": {

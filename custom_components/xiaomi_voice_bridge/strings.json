@@ -63,8 +63,7 @@
         "title": "Washer (optional)",
         "description": "Add only if you have a Midea midealocal (DB model) appliance. Without this entry the washer_start service is not registered.",
         "data": {
-          "device_id": "midealocal device id (empty = first DB model found)",
-          "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
+          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）"
         }
       },
       "presence": {
@@ -156,10 +155,10 @@
       },
       "washer": {
         "title": "Washer options",
+        "description": "设备从 midea 集成自动发现，勾选要纳入的洗衣机；每台各自选一个默认程序（仅在语音只说「启动洗衣机」、没说具体程序时生效；说「标准洗」等具体程序不受影响）。选「跟随机器」则沿用面板上次设置。",
         "data": {
           "washer_enabled": "启用洗衣机",
-          "device_id": "midealocal device id (empty = first DB model found)",
-          "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
+          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）"
         }
       },
       "presence": {
