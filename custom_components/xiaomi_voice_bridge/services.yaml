@@ -141,6 +141,16 @@ play_playlist:
       required: false
       selector:
         boolean:
+    mode:
+      name: 播放模式
+      description: 本次播放的模式；不传则用集成配置里的播放模式。优先于集成默认，语音「随机」仍会覆盖为随机。
+      required: false
+      selector:
+        select:
+          options:
+            - sequential
+            - repeat_one
+            - shuffle
 media_control:
   name: 播放控制
   description: 上一首 / 下一首 / 播放暂停 / 停止；有歌单队列时走队列，否则直接操作设备 ubus。
@@ -168,6 +178,12 @@ list_camera_snaps:
   name: 列出摄像头事件快照
   description: 返回 www/snaps 下最近的事件快照（文件名、时间、URL），供控制台横滑展示。
   fields:
+    cam:
+      name: 摄像头
+      description: 只返回该摄像头的前缀快照（keting / shinei / loudao）。留空=全部摄像头按时间混排，容易被高频摄像头占满窗口。
+      required: false
+      selector:
+        text: {}
     limit:
       name: 数量
       description: 最多返回多少张，默认 24，上限 60
@@ -177,6 +193,37 @@ list_camera_snaps:
         number:
           min: 1
           max: 60
+          mode: box
+cam_ptz:
+  name: 摄像头云台微调
+  description: 四个方向微调云台（一步 = 相机内部固定步长，无角度参数）。走小米云 RPC 下发 set_motor，不依赖本地 MiIO。
+  fields:
+    cam:
+      name: 摄像头
+      description: 配置里的摄像头键（keting / shinei / loudao，见 xiaomi_voice_bridge_site.json 的 CAM_PTZ）
+      required: true
+      selector:
+        text:
+    direction:
+      name: 方向
+      description: left / right / up / down
+      required: true
+      selector:
+        select:
+          options:
+            - left
+            - right
+            - up
+            - down
+    steps:
+      name: 步数
+      description: 连发几步（1-8），默认 1
+      required: false
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 8
           mode: box
 make_camera_clip:
   name: 生成摄像头事件视频切片

@@ -2,7 +2,8 @@
 
 配置来源优先级：
 1. 那唯一一个 config entry 的 ``data`` + ``options``（在 HA 界面上配置）；
-2. 本机 ``local_site.py``——部署侧文件，不随仓库发布（见 .gitignore）。
+2. HA 配置目录根的 ``xiaomi_voice_bridge_site.json``——部署侧私有配置，
+   不随仓库发布（见 .gitignore）。
 
 1.5.0 起不再一个模块一个条目：所有可选项都是同一个条目里的字段，由显式的
 ``*_enabled`` 开关决定开不开（键不存在时视为开，兼容 1.5.0 之前的配置）。
@@ -29,44 +30,34 @@ _LOCAL_MODULE = None
 
 
 def _local():
-    """部署侧私有配置模块（local_site.py）。
+    """部署侧私有配置（HA 配置目录根下的 ``xiaomi_voice_bridge_site.json``）。
 
-    优先用组件目录里的 ``local_site.py``；找不到时再找 HA 配置目录根下的
-    ``xiaomi_voice_bridge_local_site.py``。
-
-    为什么要第二个位置：Home Assistant Marketplace / HACS 更新集成时会**整体
-    替换组件目录**，放在目录里的私有文件会被一起删掉（NVR 地址、洗衣机
-    device_id、爱快成员表都会丢，表现为摄像头/洗衣机/在场集体"未配置"）。
-    把同一份文件放在配置目录根下就能扛过更新。
+    配置是纯数据，用 JSON 存（不再是可执行的 ``local_site.py``）：NVR 地址与
+    摄像头 ID、go2rtc 流名、洗衣机 device_id、爱快成员表都在这一个文件里。
+    放在配置目录根而非组件目录：Marketplace / HACS 更新集成时会**整体替换组件
+    目录**，放在里面的私有文件会被删掉（表现为摄像头/洗衣机/在场集体"未配置"）；
+    配置目录根不受更新影响。
     """
     global _LOCAL_MODULE
     if _LOCAL_MODULE is not None:
         return _LOCAL_MODULE
-    try:  # 部署侧文件，可能不存在
-        from . import local_site
-    except ImportError:  # pragma: no cover
-        local_site = None
-    if local_site is not None:
-        _LOCAL_MODULE = local_site
-        return _LOCAL_MODULE
     import os
-    from importlib.util import module_from_spec, spec_from_file_location
+    import json
 
     # .../custom_components/xiaomi_voice_bridge/site_config.py -> HA 配置目录
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    path = os.path.join(root, "xiaomi_voice_bridge_local_site.py")
+    path = os.path.join(root, "xiaomi_voice_bridge_site.json")
     if not os.path.isfile(path):
         return None
     try:
-        spec = spec_from_file_location("xiaomi_voice_bridge_local_site", path)
-        if spec is None or spec.loader is None:
-            return None
-        module = module_from_spec(spec)
-        spec.loader.exec_module(module)
+        with open(path, encoding="utf-8") as fp:
+            data = json.load(fp)
+        if not isinstance(data, dict):
+            raise ValueError("top level must be an object")
     except Exception as err:  # noqa: BLE001 - 私有文件坏了不该拖垮集成
         _LOGGER.warning("site_config: 读取 %s 失败: %s", path, err)
         return None
-    _LOCAL_MODULE = module
+    _LOCAL_MODULE = data
     return _LOCAL_MODULE
 
 
@@ -241,7 +232,7 @@ def dump_members(members):
 
 def _base(kind, attr):
     mod = _local()
-    block = getattr(mod, attr, None) if mod else None
+    block = mod.get(attr) if mod else None
     return dict(block) if isinstance(block, dict) else {}
 
 
@@ -280,6 +271,39 @@ def cam_live(hass):
         "streams": parse_map(entry.get("stream_map")) or cfg.get("streams") or {},
         "default_cam": entry.get("default_cam") or cfg.get("default_cam") or "",
     }
+
+
+def cam_ptz(hass):
+    """摄像头云台（四方向）配置：每台相机对应的小米云 RPC 目标。
+
+    JSON 键 ``CAM_PTZ.cams``::
+
+        {"keting": {"did": "1057420914",
+                    "entity": "switch.chuangmi_046c04_b2b5_switch_status",
+                    "supported": true|false}, ...}
+
+    ``did`` 是小米云设备 id，拼成 ``/home/rpc/<did>`` 下发 miio 指令；
+    ``entity`` 是该设备在 xiaomi_miot 里的任意实体，只用来定位云账号。
+    ``supported=false`` 的机型（实测 046c04 不回 ACK）前端不显示方向盘。
+    """
+    cfg = _base("camera", "CAM_PTZ")
+    entry = _entry(hass)
+    if not _switched_on(entry, "camera_enabled"):
+        return {}
+    cams = cfg.get("cams") if isinstance(cfg.get("cams"), dict) else {}
+    out = {}
+    for key, item in cams.items():
+        if not isinstance(item, dict):
+            continue
+        did, ent = str(item.get("did") or ""), str(item.get("entity") or "")
+        if not (did and ent):
+            continue
+        out[key] = {
+            "did": did,
+            "entity": ent,
+            "supported": bool(item.get("supported", True)),
+        }
+    return out
 
 
 def washer_devices(hass):

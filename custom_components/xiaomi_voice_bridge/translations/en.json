@@ -8,7 +8,7 @@
           "base_url": "Subsonic REST base URL",
           "user": "Subsonic username",
           "password": "Subsonic password (for token)",
-          "salt": "Subsonic salt",
+          "salt": "Subsonic salt (changing it breaks account auth)",
           "local_host": "HA LAN base URL (e.g. http://127.0.0.1:8123)",
           "speakers": "Xiaomi speakers (multi-select)",
           "trigger_keywords": "Song request triggers (comma-separated)",
@@ -40,9 +40,12 @@
           "llm_miss_enabled": "Song no-match: let LLM pick from search results instead of playing the first hit",
           "llm_base_url": "OpenAI-compatible API base URL (blank = reuse HA AI assistant)",
           "llm_api_key": "API key (blank = reuse HA AI assistant)",
-          "llm_model": "Model name (default = follow HA AI assistant)",
+          "llm_model": "Model name (custom mode; leave empty = provider default)",
+          "llm_persona_name": "Assistant name the LLM uses for itself (e.g. 小智; empty = generic music assistant)",
           "llm_timeout_sec": "Request timeout in seconds",
-          "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)"
+          "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)",
+          "llm_chat_keywords": "Chat/reminder keywords (comma-separated; a match keeps the bridge quiet and leaves it to Xiaoai)",
+          "llm_force_keywords": "Force-LLM keywords (comma-separated; a match always goes to the LLM, overriding appliance/song/chat rules)"
         }
       },
       "camera": {
@@ -103,7 +106,7 @@
           "base_url": "Subsonic REST base URL",
           "user": "Subsonic username",
           "password": "Subsonic password",
-          "salt": "Subsonic salt",
+          "salt": "Subsonic salt (changing it breaks account auth)",
           "local_host": "HA LAN base URL (e.g. http://127.0.0.1:8123)",
           "speakers": "Xiaomi speakers (multi-select)",
           "trigger_keywords": "Song request triggers (comma-separated)",
@@ -135,9 +138,12 @@
           "llm_miss_enabled": "Song no-match: LLM picks from search results",
           "llm_base_url": "OpenAI-compatible API base URL (blank = reuse HA AI assistant)",
           "llm_api_key": "API key (blank = reuse HA AI assistant)",
-          "llm_model": "Model name (default = follow HA AI assistant)",
+          "llm_model": "Model name (custom mode; leave empty = provider default)",
+          "llm_persona_name": "Assistant name the LLM uses for itself (e.g. 小智; empty = generic music assistant)",
           "llm_timeout_sec": "Request timeout in seconds",
-          "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)"
+          "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)",
+          "llm_chat_keywords": "Chat/reminder keywords (comma-separated; a match keeps the bridge quiet and leaves it to Xiaoai)",
+          "llm_force_keywords": "Force-LLM keywords (comma-separated; a match always goes to the LLM, overriding appliance/song/chat rules)"
         }
       },
       "camera": {

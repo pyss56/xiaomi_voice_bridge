@@ -141,19 +141,32 @@ def _source_field(hass, domain, field, current):
 def _llm_schema(current, hass):
     """Schema for the independent 'AI 音乐助手' config entry."""
     cur = {**DEFAULT_CONFIG, **(current or {})}
+    mode = str(cur.get("llm_mode") or "ha_oneapi")
+    if mode not in ("ha_oneapi", "custom"):
+        mode = "ha_oneapi"
     return vol.Schema({
         vol.Optional("llm_enabled", default=bool(cur["llm_enabled"])): bool,
         vol.Optional("llm_mood_enabled", default=bool(cur["llm_mood_enabled"])): bool,
         vol.Optional("llm_miss_enabled", default=bool(cur["llm_miss_enabled"])): bool,
+        # 两种模式：ha_oneapi=复用 HA 的 AI 助手；custom=自建 OpenAI 兼容端点。
+        vol.Optional("llm_mode", default=mode): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=[
+                selector.SelectOptionDict(value="ha_oneapi", label="跟随 HA 的 AI 助手（推荐）"),
+                selector.SelectOptionDict(value="custom", label="自建端点（手填地址与 Key）"),
+            ], mode="dropdown")
+        ),
         **_source_field(hass, "extended_openai_conversation", "llm_source", cur),
         vol.Optional("llm_base_url", default=cur.get("llm_base_url", "")): str,
         vol.Optional("llm_api_key", default=cur.get("llm_api_key", "")): selector.selector(
             {"text": {"type": "password"}}
         ),
-        vol.Optional("llm_model", default=cur.get("llm_model", "default")): str,
+        vol.Optional("llm_model", default=cur.get("llm_model", "")): str,
+        vol.Optional("llm_persona_name", default=cur.get("llm_persona_name", "")): str,
         vol.Optional("llm_timeout_sec", default=float(cur["llm_timeout_sec"])):
             vol.All(vol.Coerce(float), vol.Range(min=1, max=60)),
         vol.Optional("llm_appliance_keywords", default=cur.get("llm_appliance_keywords", "")): str,
+        vol.Optional("llm_chat_keywords", default=cur.get("llm_chat_keywords", "")): str,
+        vol.Optional("llm_force_keywords", default=cur.get("llm_force_keywords", "")): str,
     })
 
 

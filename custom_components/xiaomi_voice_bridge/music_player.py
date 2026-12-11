@@ -765,18 +765,19 @@ async def async_setup(hass):
                 _LOGGER.debug("xiaomi_voice_bridge.play: skip playlist/control command %r", command)
                 return
 
-        # Routing: control / appliance / concrete song / LLM fallback.
+        # Routing: control / appliance / chat / concrete song / LLM fallback.
         # The poller calls this service for EVERY utterance; only a concrete
         # point-song request should reach the Subsonic single-song path here.
         # Playlist/stop commands are owned by the event listener, appliance
-        # commands by HA automations, and everything else goes to the LLM.
+        # commands by HA automations, chat (提醒/闹钟/天气/几点) by Xiaoai itself,
+        # and everything else goes to the LLM.
         # NOTE: only classify here; the LLM branch is executed AFTER dedup
         # (below) so a duplicate utterance cannot trigger two LLM replies.
         route = "song"
         if command and not (call.data.get("keyword") or "").strip() and not (call.data.get("artist") or "").strip():
             from . import ai_music
             route = ai_music.classify_command(command, cfg)
-            if route in ("control", "appliance"):
+            if route in ("control", "appliance", "chat"):
                 _LOGGER.debug("xiaomi_voice_bridge.play: skip %s command %r", route, command)
                 return
             # route == "song" falls through; route == "llm" is handled post-dedup.

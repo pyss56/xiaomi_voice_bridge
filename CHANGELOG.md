@@ -3,6 +3,128 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-11 — 1.5.9
+
+Let the LLM answer under a configured name (`llm_persona_name`), and remove the
+last English-only placeholder from the options form.
+
+The bridge always introduced itself as "家庭音乐助手" — hard-coded in
+`SYSTEM_PROMPT`. If the house calls its assistant 小智, every answer that says
+"我是助手" is off-key. `llm_persona_name` replaces the leading role sentence:
+
+```
+你叫「小智」，是这家的语音助手。别人问你是谁，就回答是「小智」。
+所有回复用第一人称，需要提自己时说「小智」，不要说自己是助手、AI 或模型。
+<original JSON contract unchanged>
+```
+
+Empty (default) keeps the old prompt byte-for-byte, so nothing changes until it
+is filled in. The name is trimmed of whitespace/newlines and capped at 24
+characters before it reaches the prompt.
+
+Also in this release:
+
+- `llm_model` defaulted to the literal string `default`, which is what showed up
+  in the 模型名 box — an English placeholder with no explanation. It now defaults
+  to empty with the label "留空 = 用端点默认模型"; `_llm_settings` still falls
+  back to `default` for the wire call.
+- `salt` was labelled "Subsonic salt" (English-only) → "Subsonic 加盐（salt，
+  改动会导致账号校验失败）".
+
+## 2026-12-11 — 1.5.8
+
+Add `llm_force_keywords`: a comma-separated list that always routes to the LLM.
+
+The routing table (`control` / `appliance` / `song` / `chat` / `llm`) is a set of
+heuristics, and heuristics misfire: "帮我查一下卧室空调现在多少度" hits the
+appliance list and gets muted, even though the user clearly wants an answer.
+`llm_force_keywords` is the manual override — any utterance containing one of
+these strings goes to the LLM, skipping the appliance / song / chat buckets.
+
+Playback control still wins (`停止播放`, `下一首`), so a force keyword can never
+hijack the transport. Order inside `classify_command` is now:
+control → force → appliance → song → chat → llm.
+
+Two small fixes found while wiring it up:
+
+- `llm_chat_keywords` was read but never declared in `DEFAULT_CONFIG`, so
+  `_get_config`'s whitelist silently dropped it — the option only worked if you
+  edited `.storage` by hand. Both keyword fields are now real options in the
+  "AI 音乐助手" step.
+- `_as_list` only split on the ASCII comma; full-width `，`, `、` and `；` are
+  what a Chinese keyboard produces, so `"帮我查，帮我看看"` used to become one
+  giant keyword that could never match. Now it splits on all four.
+
+## 2026-12-11 — 1.5.7
+
+Scope the event-snapshot list per camera; a chatty camera was starving the rest.
+
+`list_camera_snaps` returned the newest N snapshots across every camera, and the
+panel filtered afterwards. The living-room camera (AI object-motion events) had
+been writing a snapshot every ~15-30s — its dedup template pointed at
+`automation.keting_cam_motion_snapshot`, an entity that does not exist (the real
+one is `automation.ke_ting_she_xiang_tou_wu_ti_yi_dong_zhua_pai`), so the "3 分钟
+不重复" condition always passed. Result: the top-24 window was 100% keting, and
+the corridor / indoor cards showed "本摄像头暂无事件快照" despite having files.
+
+- `list_camera_snaps` gains an optional `cam` field, filtered server-side.
+- Panel requests per open camera and caches per camera (10 min, per key).
+- `automations.yaml`: both dedup conditions now reference the real automation
+  entity ids (corridor was already correct by luck; living room + indoor fixed).
+
+## 2026-12-11 — 1.5.6
+
+Stop the bridge from answering non-music utterances that Xiaoai already answers.
+
+"九点整提醒我" was classified as `llm` (the routing only knew control /
+appliance / song / llm) and reached the music LLM, which replied "好的，我会在
+九点准时提醒您。" — a line that sets no reminder. The speaker's own Xiaoai had
+already answered the same utterance, so the user heard two replies.
+
+`classify_command` now returns a fifth bucket `chat` for 提醒 / 闹钟 / 计时 /
+倒计时 / 几点 / 天气 / 新闻 / 翻译 ... (checked *after* concrete point-song
+matching, so 《闹钟》《时间都去哪儿了》 still play). `play` skips `chat` the
+same way it skips `control` and `appliance`: no TTS, no LLM call.
+
+Overridable via config `llm_chat_keywords` (comma list) — same shape as
+`llm_appliance_keywords`.
+
+## 2026-12-10 — 1.5.5
+
+Panel-driven playback mode for a single playlist start.
+
+The integration already supported three play modes (sequential / repeat_one /
+shuffle) as a global option, but a panel user could not pick a mode for the
+current playlist. This release adds an optional `mode` field to the
+`play_playlist` service and lets `start_playlist` accept a per-call mode that
+overrides the configured default. The voice flow ("随机") is unchanged and
+still wins over both.
+
+- `play_playlist` service: new optional `mode` (`sequential` / `repeat_one` /
+  `shuffle`).
+- `start_playlist(..., mode=None)`: per-call mode overrides the configured
+  `play_mode`; omitted = previous behaviour.
+- Pairs with the panel change that renames the playlist button to "播放歌单"
+  and adds a per-speaker mode dropdown.
+
+Additional 1.5.5 changes (same patch release):
+
+- **Site config moves from `local_site.py` to JSON.** Private deployment config
+  (NVR address/credentials, camera IDs, go2rtc streams, washer device, presence
+  members) now lives in `xiaomi_voice_bridge_site.json` at the HA config root.
+  `site_config` reads only this JSON — the executable `.py` fallback is removed.
+  Config is data, not code, and one file at the config root survives Marketplace
+  updates that wipe `custom_components/`.
+- **LLM two explicit modes.** `llm_mode` selects `ha_oneapi` (borrow HA's
+  `extended_openai_conversation` one-api config, default) or `custom` (use the
+  base_url/api_key/model entered in the entry). Replaces the ambiguous
+  "source dropdown + override fields" behaviour.
+- **Camera event snapshots carry a cam prefix.** `list_camera_snaps` now returns
+  a `cam` field parsed from filenames (`keting_`/`shinei_`/`loudao_`; old
+  un-prefixed files map to `loudao`), so the 3D/2D panel can show each camera its
+  own event clips. Pairs with new HA automations that snapshot keting/shinei on
+  their own motion events.
+
 ## 2026-12-10 — 1.5.4
 
 Rename the config entry title from "Xiaomi Voice Bridge 语音点歌" to "音桥".

@@ -74,12 +74,16 @@ DEFAULT_CONFIG = {
     "llm_enabled": True,            # 总开关：关掉后所有 LLM 路径都不介入
     "llm_mood_enabled": True,       # 情绪兜底："心情低落帮我放歌" -> 生成歌单
     "llm_miss_enabled": True,       # 点歌无匹配 -> LLM 从候选里挑，替代取第一个
-    "llm_base_url": "",             # 留空则复用 HA extended_openai_conversation 的端点
+    "llm_mode": "ha_oneapi",        # ha_oneapi=复用 HA 的 one-api；custom=自建端点
+    "llm_base_url": "",             # custom 模式下手填；ha_oneapi 模式下忽略
     "llm_api_key": "",              # 留空则复用 HA 的 key
     "llm_source": "",               # 跟随哪个 extended_openai_conversation 条目（空 = 自动第一个）
-    "llm_model": "default",
+    "llm_model": "",                # 自建模式下手填；留空 = 用端点默认模型
+    "llm_persona_name": "",         # 大模型自称（如 小智）；留空 = 家庭音乐助手
     "llm_timeout_sec": 8.0,
     "llm_appliance_keywords": "",   # 额外家电词（逗号分隔），补充内置列表
+    "llm_chat_keywords": "",        # 闲聊/提醒词（逗号分隔），命中则桥接闭嘴，交给小爱
+    "llm_force_keywords": "",       # 强制走大模型（逗号分隔），命中则跳过家电/点歌/闲聊判定
     # ---- 可选项开关（1.5.0 起：都在同一个条目里，不再一个模块一个条目）----
     # 键缺失视为「开」，兼容 1.5.0 之前的多条目配置（迁移时会把值写进来）。
     "camera_enabled": True,         # 摄像头：NVR 对讲 / 实时流 / 抓拍
@@ -522,6 +526,17 @@ MEDIA_CONTROL_SCHEMA = vol.Schema({
     ),
 })
 
+# ---- 摄像头云台（四方向微调） ------------------------------------------------
+# 这些小米摄像机不响应局域网 MiIO(54321)，但小米云的 /home/rpc/<did> 能原样
+# 下发 miio 指令（set_motor）。借 xiaomi_miot 的云账号签名调用，省去自己维护
+# 登录态与签名。一次调用 = 相机内部一个固定步长，没有角度参数。
+PTZ_DIRECTIONS = {"left": 1, "right": 2, "up": 3, "down": 4}
+CAM_PTZ_SCHEMA = vol.Schema({
+    vol.Required("cam"): cv.string,                    # keting / shinei / loudao
+    vol.Required("direction"): vol.In(list(PTZ_DIRECTIONS)),
+    vol.Optional("steps", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=8)),
+})
+
 
 async def _handle_list_playlists(call: ServiceCall) -> dict:
     hass = call.hass
@@ -602,6 +617,7 @@ async def _handle_play_playlist(call: ServiceCall) -> dict:
     ok = await pp.start_playlist(
         hass, cfg, speaker, pid, name, songs,
         shuffle=bool(call.data.get("shuffle")),
+        mode=(call.data.get("mode") or None),
     )
     return {"ok": bool(ok), "name": name, "count": len(songs)}
 
@@ -672,7 +688,7 @@ def _as_list(value):
     if isinstance(value, (list, tuple)):
         return [str(x) for x in value if x]
     if isinstance(value, str):
-        return [x.strip() for x in value.split(",") if x.strip()]
+        return [x.strip() for x in re.split(r"[,，、;；]", value) if x.strip()]
     return []
 
 
@@ -746,24 +762,106 @@ _CLIP_DIR = _WWW + "/clips"
 
 
 def _snap_stamp(name: str) -> str:
-    """从 20261207190449_018135.jpg 取出 20261207190449。"""
+    """从快照文件名取出 14 位时间戳。
+
+    兼容两种命名：
+      20261207190449_018135.jpg          （老格式，楼道）
+      keting_20261207190449_018135.jpg   （带 cam 前缀，客厅/室内）
+    """
     base = str(name).split("/")[-1].split("?")[0]
-    m = re.match(r"(\d{14})", base)
+    m = re.search(r"(\d{14})_\d{6}", base)
     return m.group(1) if m else ""
 
 
+# 快照文件名：<可选 cam 前缀_>14位时间戳_6位微秒.jpg
+# 无前缀的老文件归属楼道（loudao），向下兼容。
+_SNAP_RE = re.compile(r"^(?:(loudao|keting|shinei)_)?(\d{14}_\d{6})\.jpg$")
+
+
+async def _handle_cam_ptz(call: ServiceCall) -> dict:
+    """摄像头云台四方向微调（走小米云 RPC，不依赖本地 MiIO）。
+
+    实测：这三台相机在局域网不响应 MiIO 54321（hello 无应答），但小米云的
+    ``/home/rpc/<did>`` 能原样下发 ``{"method":"set_motor","params":{"operation":N}}``，
+    返回里带 ``angle``/``elevation``（0-100 相对位置）。046c04（C200 云台版SE+）
+    对该指令回 "user ack timeout"，配置里标 supported=false，前端不显示方向盘。
+    """
+    from . import site_config
+
+    cams = site_config.cam_ptz(call.hass)
+    cam = str(call.data.get("cam") or "").strip()
+    direction = str(call.data.get("direction") or "").strip().lower()
+    cfg = cams.get(cam) or {}
+    if not cfg:
+        return {"ok": False, "error": "not_configured", "cam": cam}
+    if not cfg.get("supported"):
+        return {"ok": False, "error": "unsupported_model", "cam": cam}
+    if not call.hass.services.has_service("xiaomi_miot", "request_xiaomi_api"):
+        return {"ok": False, "error": "xiaomi_miot_missing"}
+    steps = int(call.data.get("steps", 1) or 1)
+    last: dict = {}
+    try:
+        for _ in range(steps):
+            resp = await call.hass.services.async_call(
+                "xiaomi_miot",
+                "request_xiaomi_api",
+                {
+                    "entity_id": cfg["entity"],
+                    "api": "/home/rpc/" + cfg["did"],
+                    "data": {
+                        "method": "set_motor",
+                        "params": {"operation": PTZ_DIRECTIONS[direction]},
+                    },
+                },
+                blocking=True,
+                return_response=True,
+            )
+            last = resp if isinstance(resp, dict) else {}
+            # async_call 直接返回服务处理函数的 response；有些版本/包装层
+            # 会再套一层 service_response，两种都认。
+            if isinstance(last.get("service_response"), dict):
+                last = last["service_response"]
+            err = last.get("error")
+            if isinstance(err, dict) and err:
+                return {
+                    "ok": False,
+                    "error": "device_error",
+                    "detail": str(err.get("message") or err)[:80],
+                    "cam": cam,
+                }
+    except Exception as err:  # noqa: BLE001 - 前端要拿到原因而不是 500
+        return {"ok": False, "error": "call_failed", "detail": str(err)[:120]}
+    pos = last.get("params") or {}
+    return {
+        "ok": True,
+        "cam": cam,
+        "direction": direction,
+        "angle": pos.get("angle"),
+        "elevation": pos.get("elevation"),
+    }
+
+
 async def _handle_list_camera_snaps(call: ServiceCall) -> dict:
-    """列出最近的摄像头事件快照。返回 [{name, stamp, time, url}, ...]。"""
+    """列出最近的摄像头事件快照。返回 [{name, stamp, time, cam, url}, ...]。"""
     import os
     limit = min(int(call.data.get("limit", 24)), 60)
+    want_cam = (call.data.get("cam") or "").strip()
     try:
         names = await call.hass.async_add_executor_job(os.listdir, _SNAP_DIR)
     except Exception as e:
         return {"ok": False, "error": "listdir_failed", "detail": str(e)[:120], "snaps": []}
-    jpgs = [n for n in names if re.match(r"^\d{14}_\d{6}\.jpg$", n)]
-    jpgs.sort(reverse=True)
+    matched = []
+    for n in names:
+        m = _SNAP_RE.match(n)
+        if m:
+            cam = m.group(1) or "loudao"  # 无前缀 = 楼道
+            if want_cam and cam != want_cam:
+                continue
+            matched.append((n, cam))
+    # 按文件名里的时间戳倒序（新格式前缀会打乱纯字符串序，统一用 stamp 排）
+    matched.sort(key=lambda x: _snap_stamp(x[0]), reverse=True)
     out = []
-    for n in jpgs[:limit]:
+    for n, cam in matched[:limit]:
         stamp = _snap_stamp(n)
         # 文件名即本地时间：20261207190449 -> 2026-12-07 19:04:49
         try:
@@ -774,6 +872,7 @@ async def _handle_list_camera_snaps(call: ServiceCall) -> dict:
             "name": n,
             "stamp": stamp,
             "time": t,
+            "cam": cam,
             "url": "/local/snaps/" + n,
         })
     return {"ok": True, "snaps": out}
@@ -928,6 +1027,12 @@ async def _setup_camera_services(hass) -> None:
     if not hass.services.has_service(DOMAIN, "make_camera_clip"):
         hass.services.async_register(
             DOMAIN, "make_camera_clip", _handle_make_camera_clip,
+            supports_response=SupportsResponse.ONLY,
+        )
+    if not hass.services.has_service(DOMAIN, "cam_ptz"):
+        hass.services.async_register(
+            DOMAIN, "cam_ptz", _handle_cam_ptz,
+            schema=CAM_PTZ_SCHEMA,
             supports_response=SupportsResponse.ONLY,
         )
 
@@ -1193,7 +1298,7 @@ async def _apply_modules(hass, initial: bool = False) -> None:
 
 
 def _teardown_camera_services(hass) -> None:
-    for service in ("list_camera_snaps", "make_camera_clip"):
+    for service in ("list_camera_snaps", "make_camera_clip", "cam_ptz"):
         if hass.services.has_service(DOMAIN, service):
             hass.services.async_remove(DOMAIN, service)
 

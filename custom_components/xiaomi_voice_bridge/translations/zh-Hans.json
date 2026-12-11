@@ -8,7 +8,7 @@
           "base_url": "Subsonic REST 地址（如 https://music.example.com/rest）",
           "user": "Subsonic 用户名",
           "password": "Subsonic 密码（用于计算 token）",
-          "salt": "Subsonic salt",
+          "salt": "Subsonic 加盐（salt，改动会导致账号校验失败）",
           "local_host": "HA 局域网地址（如 http://127.0.0.1:8123）",
           "speakers": "小爱音箱（可多选）",
           "trigger_keywords": "点歌触发词（逗号分隔）",
@@ -32,17 +32,21 @@
       },
       "llm": {
         "title": "AI 音乐助手配置",
-        "description": "独立条目：控制 LLM 介入的开关与端点。端点/密钥留空即跟随所选数据源（默认复用 HA 中 extended_openai_conversation 的配置），填入则覆盖。",
+        "description": "控制 LLM 介入的开关与端点。两种模式：跟随 HA 的 AI 助手（推荐）/ 自建 OpenAI 兼容端点（手填地址与 Key）。",
         "data": {
-          "llm_source": "数据源：跟随哪个 AI 助手条目（空 = 自动取第一个）",
+          "llm_mode": "LLM 模式：跟随 HA 的 AI 助手（推荐）或自建端点",
+          "llm_source": "【跟随 HA 模式】跟随哪个 AI 助手条目（空 = 自动取第一个）",
           "llm_enabled": "总开关：关闭后所有 LLM 功能都不介入",
           "llm_mood_enabled": "情绪兜底：'心情低落帮我放歌' 这类话生成歌单",
           "llm_miss_enabled": "点歌无匹配：让 LLM 从搜索结果里挑一首，替代取第一个",
-          "llm_base_url": "OpenAI 兼容 API 地址（留空复用 HA AI 助手）",
-          "llm_api_key": "API Key（留空复用 HA AI 助手）",
-          "llm_model": "模型名（default 跟随 HA AI 助手）",
+          "llm_base_url": "【自建模式】OpenAI 兼容 API 地址",
+          "llm_api_key": "【自建模式】API Key",
+          "llm_model": "【自建模式】模型名（留空 = 用端点默认模型）",
+          "llm_persona_name": "大模型自称（如 小智；留空 = 家庭音乐助手）",
           "llm_timeout_sec": "请求超时秒数",
-          "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）"
+          "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）",
+          "llm_chat_keywords": "闲聊/提醒词（逗号分隔，命中则桥接不出声，交给小爱）",
+          "llm_force_keywords": "强制走大模型关键词（逗号分隔，命中即走大模型，优先于家电/点歌/闲聊）"
         }
       },
       "camera": {
@@ -102,7 +106,7 @@
           "base_url": "Subsonic REST 地址",
           "user": "Subsonic 用户名",
           "password": "Subsonic 密码",
-          "salt": "Subsonic salt",
+          "salt": "Subsonic 加盐（salt，改动会导致账号校验失败）",
           "local_host": "HA 局域网地址（如 http://127.0.0.1:8123）",
           "speakers": "小爱音箱（可多选）",
           "trigger_keywords": "点歌触发词（逗号分隔）",
@@ -126,17 +130,21 @@
       },
       "llm": {
         "title": "AI 音乐助手选项",
-        "description": "端点/密钥留空即跟随所选数据源（默认复用 HA 中 extended_openai_conversation 的配置），填入则覆盖。",
+        "description": "控制 LLM 介入的开关与端点。两种模式：跟随 HA 的 AI 助手（推荐）/ 自建 OpenAI 兼容端点（手填地址与 Key）。",
         "data": {
-          "llm_source": "数据源：跟随哪个 AI 助手条目（空 = 自动取第一个）",
+          "llm_mode": "LLM 模式：跟随 HA 的 AI 助手（推荐）或自建端点",
+          "llm_source": "【跟随 HA 模式】跟随哪个 AI 助手条目（空 = 自动取第一个）",
           "llm_enabled": "总开关：关闭后所有 LLM 功能都不介入",
-          "llm_mood_enabled": "情绪兜底：生成歌单播放",
-          "llm_miss_enabled": "点歌无匹配：LLM 从搜索结果里挑一首",
-          "llm_base_url": "OpenAI 兼容 API 地址（留空复用 HA AI 助手）",
-          "llm_api_key": "API Key（留空复用 HA AI 助手）",
-          "llm_model": "模型名（default 跟随 HA AI 助手）",
+          "llm_mood_enabled": "情绪兜底：'心情低落帮我放歌' 这类话生成歌单",
+          "llm_miss_enabled": "点歌无匹配：让 LLM 从搜索结果里挑一首，替代取第一个",
+          "llm_base_url": "【自建模式】OpenAI 兼容 API 地址",
+          "llm_api_key": "【自建模式】API Key",
+          "llm_model": "【自建模式】模型名（留空 = 用端点默认模型）",
+          "llm_persona_name": "大模型自称（如 小智；留空 = 家庭音乐助手）",
           "llm_timeout_sec": "请求超时秒数",
-          "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）"
+          "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）",
+          "llm_chat_keywords": "闲聊/提醒词（逗号分隔，命中则桥接不出声，交给小爱）",
+          "llm_force_keywords": "强制走大模型关键词（逗号分隔，命中即走大模型，优先于家电/点歌/闲聊）"
         }
       },
       "camera": {

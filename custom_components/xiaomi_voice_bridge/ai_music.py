@@ -1,13 +1,20 @@
 """LLM-backed intent fallback for Xiaomi voice commands.
 
 Routing contract (see classify_command): every utterance the poller sees is
-classified into one of four buckets. Only the last one reaches the LLM:
+classified into one of five buckets. Only the last one reaches the LLM:
 
   control   - stop / playlist / next / previous / shuffle / favorite / pause
               (already handled by the xiaomi_voice_command event listener)
   appliance - 空调 / 洗衣 / 灯 / 窗帘 / ... (owned by HA automations)
   song      - a concrete point-song request (歌名 or 歌手 present)
+  chat      - 提醒 / 闹钟 / 计时 / 天气 / 几点 / 闲聊... (Xiaoai answers these
+              natively; the bridge must stay quiet or the user hears two replies)
   llm       - everything else, e.g. "心情有点低落，帮我放歌"
+
+``llm_force_keywords`` (comma-separated) overrides the middle buckets: any
+utterance containing one of them goes straight to ``llm`` even if it also
+looks like an appliance / concrete song / chat phrase. Playback control
+(stop / next / playlist) still wins, so a force keyword never hijacks them.
 
 For the llm bucket this module:
   1. asks the one-api chat endpoint (the same backend as the HA conversation
@@ -56,6 +63,30 @@ PICK_SYSTEM_PROMPT = (
     "只输出该候选在列表中的序号（从 1 开始的整数），不要任何其他文字。"
 )
 
+# 拟人名：配置了就把"你是家庭音乐助手"换成"你叫「小智」"，让回复以第一人称自称。
+# 空 = 保持原来的泛化角色（家庭音乐助手）。
+_PERSONA_LEAD = "你是家庭音乐助手。"
+
+
+def persona_name(cfg):
+    """Configured assistant name (``llm_persona_name``), sanitized; '' if unset."""
+    name = str((cfg or {}).get("llm_persona_name") or "").strip()
+    name = re.sub(r"[\s\r\n\t]", "", name)[:24]
+    return name
+
+
+def system_prompt(cfg):
+    """SYSTEM_PROMPT with an optional self-name injected."""
+    name = persona_name(cfg)
+    if not name:
+        return SYSTEM_PROMPT
+    body = SYSTEM_PROMPT[len(_PERSONA_LEAD):] if SYSTEM_PROMPT.startswith(_PERSONA_LEAD) else SYSTEM_PROMPT
+    return (
+        f"你叫「{name}」，是这家的语音助手。别人问你是谁，就回答是「{name}」。\n"
+        f"所有回复用第一人称，需要提自己时说「{name}」，不要说自己是助手、AI 或模型。\n"
+        + body
+    )
+
 
 def llm_enabled(cfg):
     """Master switch: off disables every LLM path (mood + miss)."""
@@ -89,6 +120,17 @@ APPLIANCE_MARKERS = (
 # 泛化歌名，不构成明确点歌
 GENERIC_TITLES = ("歌", "歌曲", "音乐", "首歌", "一首歌", "点歌", "歌单", "榜单")
 
+# 非音乐、且小爱自己会答的指令：桥接一律不抢话。
+# 之前"九点整提醒我"落到 llm，被音乐 LLM 回了一句"好的，我会在九点准时提醒您"
+# （并不真的建提醒），同时小爱原生也答一次 -> 用户听到两遍。
+# 注意顺序：先判断"明确点歌"，再看这里，避免《闹钟》《时间都去哪儿了》被误吞。
+CHAT_MARKERS = (
+    "提醒", "闹钟", "叫我起床", "叫我", "计时", "倒计时", "定时",
+    "几点", "现在时间", "今天几号", "星期几", "日期", "天气", "气温",
+    "下雨", "限号", "新闻", "笑话", "讲个故事", "翻译", "算一下", "计算",
+    "股票", "汇率", "日程", "会议", "备忘",
+)
+
 # 用户表达"舒缓/放松/治愈/睡前"等情绪时，钢琴版/纯音乐反而最贴合，
 # 必须保留甚至优先，绝不能无脑降权剔除。"原唱"是正面词，不当作改编版。
 CALM_MOOD_MARKERS = (
@@ -112,10 +154,11 @@ def _norm(value):
 
 
 def classify_command(command, cfg):
-    """Classify an utterance. Returns 'control' | 'appliance' | 'song' | 'llm'.
+    """Classify an utterance. Returns 'control' | 'appliance' | 'song' | 'chat' | 'llm'.
 
     Pure function: no I/O, safe to unit-test. 'control' also covers stop
-    phrases, which the event listener owns.
+    phrases, which the event listener owns. ``llm_force_keywords`` (comma
+    separated) short-circuits to 'llm' for every non-control bucket.
     """
     cmd = (command or "").strip()
     if not cmd:
@@ -130,18 +173,32 @@ def classify_command(command, cfg):
     if playlist_player.is_playlist_or_control(cmd, cfg) or any(w in cmd for w in stop_words):
         return "control"
 
-    # 2) 家电 -- HA 自动化已经处理，不要让 LLM 抢话
+    # 2) 强制走大模型 -- 用户配置的 llm_force_keywords 优先于家电/点歌/闲聊判定。
+    #    放在 control 之后：停止/播放控制仍归事件监听器，避免误伤（否则"停止"也会被
+    #    LLM 抢答）。其余情况只要命中关键词，一律进 LLM 分支。
+    force_words = _as_list((cfg or {}).get("llm_force_keywords"))
+    if any(w in cmd for w in force_words):
+        return "llm"
+
+    # 3) 家电 -- HA 自动化已经处理，不要让 LLM 抢话
     custom_appliances = _as_list((cfg or {}).get("llm_appliance_keywords"))
     appliance_words = custom_appliances or APPLIANCE_MARKERS
     if any(w in cmd for w in appliance_words):
         return "appliance"
 
-    # 3) 明确点歌 -- 交给现有 play 流程（歌名/歌手必须是具体的）
+    # 4) 明确点歌 -- 交给现有 play 流程（歌名/歌手必须是具体的）
     matched = _match_voice_command(cmd, cfg)
     if matched and _is_concrete_song(matched):
         return "song"
 
-    # 4) 其余走 LLM
+    # 5) 提醒/闹钟/天气/闲聊 -- 小爱原生会答，桥接不抢话（否则两声）
+    chat_words = _as_list((cfg or {}).get("llm_chat_keywords"))
+    if chat_words and any(w in cmd for w in chat_words):
+        return "chat"
+    if not chat_words and any(w in cmd for w in CHAT_MARKERS):
+        return "chat"
+
+    # 6) 其余走 LLM
     return "llm"
 
 
@@ -281,19 +338,29 @@ _LLM_MISSING_WARNED = False
 
 
 def _llm_settings(hass, cfg):
-    """LLM 端点/密钥/模型：条目里填的优先，留空则按「数据源」借读另一个集成。
+    """LLM 端点/密钥/模型，按 ``llm_mode`` 两种模式取：
 
-    ``llm_source`` 是该条目里选的 ``extended_openai_conversation`` 条目 id；
-    空 = 自动（取第一个可用的），与旧行为一致。凭据不复制，只在使用时借读。
+    - ``ha_oneapi``（默认）：借读 HA 的 ``extended_openai_conversation``（one-api）
+      条目，凭据不复制，只在使用时读。``llm_source`` 选跟随哪个条目（空=自动第一个）。
+    - ``custom``：只用条目里手填的 ``llm_base_url`` / ``llm_api_key`` / ``llm_model``，
+      完全不碰 HA 的 one-api——用于自建/第三方 OpenAI 兼容端点。
     """
     from . import site_config
 
-    base = str((cfg or {}).get("llm_base_url") or "").strip().rstrip("/")
-    key = str((cfg or {}).get("llm_api_key") or "").strip()
-    model = str((cfg or {}).get("llm_model") or "default").strip() or "default"
+    cfg = cfg or {}
+    mode = str(cfg.get("llm_mode") or "ha_oneapi").strip().lower()
+    if mode == "custom":
+        base = str(cfg.get("llm_base_url") or "").strip().rstrip("/")
+        key = str(cfg.get("llm_api_key") or "").strip()
+        model = str(cfg.get("llm_model") or "default").strip() or "default"
+        return base, key, model
+
+    # ha_oneapi：完全从 HA 的 extended_openai_conversation 借读，忽略手填字段。
+    base = key = ""
+    model = "default"
     try:
         for entry in site_config.source_candidates(
-            hass, "extended_openai_conversation", (cfg or {}).get("llm_source")
+            hass, "extended_openai_conversation", cfg.get("llm_source")
         ):
             data = dict(getattr(entry, "data", None) or {})
             if not base:
@@ -319,9 +386,10 @@ async def _llm_chat(hass, cfg, system, user, temperature=0.4):
         if not _LLM_MISSING_WARNED:
             _LLM_MISSING_WARNED = True
             _LOGGER.warning(
-                "xiaomi_voice_bridge ai_music: LLM 端点/密钥缺失——「AI 音乐助手」条目里"
-                "没填，也没找到可借读的 extended_openai_conversation 条目（或其选定的"
-                "数据源已不存在），LLM 相关功能暂不介入"
+                "xiaomi_voice_bridge ai_music: LLM 端点/密钥缺失——当前模式 %s；"
+                "ha_oneapi 需 HA 的 extended_openai_conversation 配好端点/密钥，"
+                "custom 需在「AI 音乐助手」里手填 API 地址与 Key。LLM 功能暂不介入",
+                str((cfg or {}).get("llm_mode") or "ha_oneapi"),
             )
         return None
     timeout = 8.0
@@ -358,7 +426,7 @@ async def _llm_chat(hass, cfg, system, user, temperature=0.4):
 
 async def _ask_llm(hass, command, cfg):
     """Ask the LLM for a mood playlist. Returns parsed dict or None."""
-    content = await _llm_chat(hass, cfg, SYSTEM_PROMPT, command, temperature=0.4)
+    content = await _llm_chat(hass, cfg, system_prompt(cfg), command, temperature=0.4)
     return parse_song_json(content)
 
 

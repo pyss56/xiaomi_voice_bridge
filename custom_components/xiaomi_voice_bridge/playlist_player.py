@@ -552,19 +552,22 @@ async def stop_queue(hass, speaker):
     return True
 
 
-async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=False):
+async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=False, mode=None):
     """Build a queue and play its first song.
 
-    play_mode (UI option): sequential | repeat_one | shuffle. An explicit
-    "随机" in the voice command overrides the configured mode.
+    play mode priority: an explicit "随机" in the voice command (shuffle=True)
+    > a per-call ``mode`` from the panel > the integration's configured
+    ``play_mode`` > sequential. Accepted modes: sequential | repeat_one | shuffle.
     """
     if not songs:
         _LOGGER.warning("xiaomi_voice_bridge playlist %r has no songs", name)
         return False
     await stop_queue(hass, speaker)
-    mode = str(cfg.get("play_mode") or "sequential").lower()
-    if mode not in ("sequential", "repeat_one", "shuffle"):
-        mode = "sequential"
+    # Per-call mode (from the panel) overrides the configured default; keep the
+    # old behaviour when mode is not supplied so voice flow is unchanged.
+    chosen = mode if mode is not None else cfg.get("play_mode")
+    chosen = str(chosen or "sequential").lower()
+    mode = chosen if chosen in ("sequential", "repeat_one", "shuffle") else "sequential"
     if shuffle:
         mode = "shuffle"  # voice "随机" overrides
     order = list(range(len(songs)))

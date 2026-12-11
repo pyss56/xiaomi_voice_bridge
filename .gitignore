@@ -9,4 +9,6 @@ _t2.py
 _t3.py
 
 # 站点私有配置（NVR 账号/摄像头 ID、go2rtc 流名、洗衣机设备 id）
+# xiaomi_voice_bridge_site.json 只在 HA 配置根，绝不入库
 local_site.py
+xiaomi_voice_bridge_site.json
