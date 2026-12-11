@@ -3,6 +3,84 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-12 — 1.6.2
+
+Add a matching "删除功能" step: removing an optional module hides it from the
+menu AND disables + wipes its configuration.
+
+The 1.6.1 menu let users add optional modules (camera / washer / presence) but
+offered no way to take them back. The options menu now shows "删除功能"
+whenever at least one module is added; it lists only the currently-added
+modules, and removing one:
+
+- drops it from `added_modules` (step disappears from the menu),
+- clears all its config keys (address / token / device list / maps / window),
+- explicitly writes its `*_enabled` switch to `False`.
+
+The switch must be written as `False`, not deleted: `site_config._switched_on`
+treats a missing key as ON (for pre-1.5.0 configs), so simply popping the key
+would keep the feature running invisibly in the background.
+
+Only already-added modules can be removed, so a partially-configured or
+never-added module is never silently wiped. Washer's dynamic `program__*`
+keys are cleared too.
+
+## 2026-12-12 — 1.6.1
+
+Optional modules are now opt-in in the options menu, and "AI 音乐助手" is
+renamed to "AI 助手" everywhere (labels, prompts, docs).
+
+Camera / washer / iKuai presence are not part of the core voice-playback setup,
+but used to sit in the options menu unconditionally. The menu now shows only
+主配置 and AI 助手 by default plus an "添加功能" entry; checking a module there
+adds its configuration step to the menu. This is purely a **menu visibility**
+change: the `camera_enabled` / `washer_enabled` / `presence_enabled` switches
+and all service registration are untouched, so what a module *does* is exactly
+the same as before. `added_modules` (comma-separated) is stored in options and
+filtered out of the runtime config by the DEFAULT_CONFIG whitelist.
+
+The section was already more than music (chat answers, LLM fallback), so the
+user-facing name is now "AI 助手" / "AI assistant" in strings, translations and
+the LLM prompt hint. Internal step id stays `llm` so existing config keys are
+unchanged.
+
+## 2026-12-12 — 1.6.0
+
+Merge the two "stay quiet" keyword lists into one, and make the force-LLM
+list a true whitelist with a configurable priority.
+
+Before this release the options form had three overlapping keyword fields:
+
+- `llm_appliance_keywords` - 命中则闭嘴，交给 HA 自动化
+- `llm_chat_keywords` - 命中则闭嘴，交给小爱自己答
+- `llm_force_keywords` - 命中则强制走大模型
+
+From the bridge's point of view the first two did exactly the same thing
+(`route in ("control", "appliance", "chat"): return`) - only the comment
+said who owned the answer. So they are now one field:
+
+- `llm_keyword_blacklist` - 命中则桥接闭嘴（默认预填内置家电+闲聊词表）
+- `llm_keyword_whitelist` - 命中则强制走大模型（renamed from force）
+- `llm_keyword_priority` - `whitelist` (default) or `blacklist`, decides the
+  winner when one utterance hits both lists
+
+Order inside `classify_command`: control → whitelist → song → blacklist → llm.
+Whitelist stays before song (that was force's behaviour). Blacklist stays
+*after* song so a song titled 《闹钟》 or 《时间都去哪儿了》 still plays.
+Playback control always wins, so neither list can hijack stop / next / playlist.
+
+Configuration migration is handled in one place (`_keyword_options`), shared
+by the runtime config and the options form:
+
+- never-saved entries get the built-in blacklist pre-filled;
+- old `llm_appliance_keywords` + `llm_chat_keywords` are appended to the
+  built-in list, old `llm_force_keywords` becomes the whitelist;
+- once a new key is saved, the saved value wins - including an empty string
+  (user explicitly cleared the list).
+
+The old keys are still read as a fallback inside `classify_command` for
+callers that pass a raw cfg dict without going through `_get_config`.
+
 ## 2026-12-11 — 1.5.9
 
 Let the LLM answer under a configured name (`llm_persona_name`), and remove the

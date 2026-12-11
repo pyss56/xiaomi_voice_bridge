@@ -46,6 +46,19 @@ DOMAIN = "xiaomi_voice_bridge"
 # A stable value within a run keeps stream URLs and token checks consistent.
 _RUNTIME_SALT = secrets.token_hex(16)
 
+# 1.6.0 起：家电词 + 小爱原生会答的闲聊词合并成一份「关键词黑名单」内置默认值。
+# 表单里预填这份词表；用户保存过就以用户填的为准（含清空）。
+# 注意与 ai_music 的分类顺序配合：黑名单判定在点歌之后，避免《闹钟》这类歌名被误吞。
+BUILTIN_LLM_BLACKLIST = (
+    "空调,制冷,制热,送风,除湿,风速,温度,暖气,冷气,"
+    "洗衣,洗衣服,洗衣机,烘干,甩干,窗帘,灯,风扇,电扇,"
+    "加湿,净化,插座,门锁,扫地,拖地,热水器,冰箱,电视,机顶盒,开灯,关灯,"
+    "提醒,闹钟,叫我起床,叫我,计时,倒计时,定时,"
+    "几点,现在时间,今天几号,星期几,日期,天气,气温,"
+    "下雨,限号,新闻,笑话,讲个故事,翻译,算一下,计算,"
+    "股票,汇率,日程,会议,备忘"
+)
+
 DEFAULT_CONFIG = {
     "base_url": "https://music.example.com/rest",
     "user": "your_user",
@@ -70,7 +83,7 @@ DEFAULT_CONFIG = {
     "tts_char_sec": 0.20,
     "tts_tail_sec": 0.4,
     "stream_bitrate": 128,
-    # ---- LLM 配置（同一个条目的 options 段：AI 音乐助手）----
+    # ---- LLM 配置（同一个条目的 options 段：AI 助手）----
     "llm_enabled": True,            # 总开关：关掉后所有 LLM 路径都不介入
     "llm_mood_enabled": True,       # 情绪兜底："心情低落帮我放歌" -> 生成歌单
     "llm_miss_enabled": True,       # 点歌无匹配 -> LLM 从候选里挑，替代取第一个
@@ -81,9 +94,9 @@ DEFAULT_CONFIG = {
     "llm_model": "",                # 自建模式下手填；留空 = 用端点默认模型
     "llm_persona_name": "",         # 大模型自称（如 小智）；留空 = 家庭音乐助手
     "llm_timeout_sec": 8.0,
-    "llm_appliance_keywords": "",   # 额外家电词（逗号分隔），补充内置列表
-    "llm_chat_keywords": "",        # 闲聊/提醒词（逗号分隔），命中则桥接闭嘴，交给小爱
-    "llm_force_keywords": "",       # 强制走大模型（逗号分隔），命中则跳过家电/点歌/闲聊判定
+    "llm_keyword_blacklist": BUILTIN_LLM_BLACKLIST,  # 命中则桥接闭嘴（家电/闲聊合并），默认内置词表
+    "llm_keyword_whitelist": "",    # 命中则强制走大模型
+    "llm_keyword_priority": "whitelist",  # whitelist | blacklist：两者同时命中时的裁决优先级
     # ---- 可选项开关（1.5.0 起：都在同一个条目里，不再一个模块一个条目）----
     # 键缺失视为「开」，兼容 1.5.0 之前的多条目配置（迁移时会把值写进来）。
     "camera_enabled": True,         # 摄像头：NVR 对讲 / 实时流 / 抓拍
@@ -478,6 +491,34 @@ async def _conversation_poller(hass):
             _LOGGER.debug("xiaomi_voice_bridge poller error: %s", err)
 
 
+def _keyword_options(stored):
+    """Resolve the three LLM keyword options, folding in 1.5.x keys.
+
+    1.6.0 merges 额外家电词 + 闲聊词 into ``llm_keyword_blacklist`` and renames
+    ``llm_force_keywords`` to ``llm_keyword_whitelist``. Fold old values in only
+    when the new key was never saved; an explicit value (including an empty
+    string = 用户清空) always wins. Both `_get_config` (runtime) and the config
+    flow (form defaults) call this so the two views can never disagree.
+    """
+    stored = stored or {}
+    out = {
+        "llm_keyword_blacklist": str(stored.get("llm_keyword_blacklist", BUILTIN_LLM_BLACKLIST)),
+        "llm_keyword_whitelist": str(stored.get("llm_keyword_whitelist", "")),
+        "llm_keyword_priority": str(stored.get("llm_keyword_priority", "whitelist")),
+    }
+    if "llm_keyword_blacklist" not in stored:
+        legacy = _as_list(stored.get("llm_appliance_keywords")) + _as_list(stored.get("llm_chat_keywords"))
+        if legacy:
+            out["llm_keyword_blacklist"] = ",".join(
+                dict.fromkeys(_as_list(BUILTIN_LLM_BLACKLIST) + legacy)
+            )
+    if "llm_keyword_whitelist" not in stored:
+        legacy_w = str(stored.get("llm_force_keywords") or "")
+        if legacy_w:
+            out["llm_keyword_whitelist"] = legacy_w
+    return out
+
+
 def _get_config(hass):
     """Merge the single entry's data+options over the defaults.
 
@@ -494,6 +535,11 @@ def _get_config(hass):
     if isinstance(llm_cfg, dict):
         cfg.update({k: v for k, v in llm_cfg.items()
                     if k in DEFAULT_CONFIG and k.startswith("llm_") and v not in (None, "")})
+    # 1.6.0：从原始存储（含旧键）解析关键词字段，显式空值不被上面的过滤吞掉。
+    kw_stored = dict(entry_cfg or {})
+    if isinstance(llm_cfg, dict):
+        kw_stored.update({k: v for k, v in llm_cfg.items() if k.startswith("llm_")})
+    cfg.update(_keyword_options(kw_stored))
     # salt is generated at runtime, never read from stored config (old entries
     # may still hold an obsolete "your_salt" value — deliberately ignored).
     cfg["salt"] = _RUNTIME_SALT
@@ -1249,7 +1295,7 @@ async def _async_migrate_legacy_entries(hass, entry) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     """Set up the single config entry.
 
-    一个条目装下全部配置：点歌本体（必需）+ AI 音乐助手、摄像头、洗衣机、
+    一个条目装下全部配置：点歌本体（必需）+ AI 助手、摄像头、洗衣机、
     爱快在场（可选，各有 `*_enabled` 开关）。关掉开关等于没配过：对应的服务
     与 HTTP 端点都不注册（摄像头/洗衣机还接受本机 local_site.py 作为等价来源；
     爱快在场只认开关）。device_tracker 平台只在在场判定启用后 forward 一次。

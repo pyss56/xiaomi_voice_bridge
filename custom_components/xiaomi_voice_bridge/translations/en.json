@@ -31,7 +31,7 @@
         }
       },
       "llm": {
-        "title": "AI music assistant",
+        "title": "AI assistant",
         "description": "Independent entry: LLM switches and endpoint. Leave endpoint/key blank to follow the selected data source (default: HA's extended_openai_conversation config); filling them overrides it.",
         "data": {
           "llm_source": "Data source: which AI assistant entry to borrow the endpoint/key from (empty = first one)",
@@ -43,9 +43,9 @@
           "llm_model": "Model name (custom mode; leave empty = provider default)",
           "llm_persona_name": "Assistant name the LLM uses for itself (e.g. 小智; empty = generic music assistant)",
           "llm_timeout_sec": "Request timeout in seconds",
-          "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)",
-          "llm_chat_keywords": "Chat/reminder keywords (comma-separated; a match keeps the bridge quiet and leaves it to Xiaoai)",
-          "llm_force_keywords": "Force-LLM keywords (comma-separated; a match always goes to the LLM, overriding appliance/song/chat rules)"
+          "llm_keyword_whitelist": "Keyword whitelist (comma-separated; a match forces the LLM, checked before song routing)",
+          "llm_keyword_blacklist": "Keyword blacklist (comma-separated; a match keeps the bridge quiet and leaves it to HA/Xiaoai)",
+          "llm_keyword_priority": "Which list wins when both match (default: whitelist)"
         }
       },
       "camera": {
@@ -94,10 +94,12 @@
         "description": "Pick a section. Voice playback is the core; disabled modules register no services or endpoints.",
         "menu_options": {
           "main": "Voice playback (Subsonic / speakers / keywords)",
-          "llm": "AI music assistant (LLM)",
+          "llm": "AI assistant (LLM)",
           "camera": "Camera (NVR talk / live stream / snapshots)",
           "washer": "Washer (program control)",
-          "presence": "iKuai presence (router-based)"
+          "presence": "iKuai presence (router-based)",
+          "add_module": "Add features (camera / washer / iKuai presence)",
+          "remove_module": "Remove features (clears their config)"
         }
       },
       "main": {
@@ -129,7 +131,7 @@
         }
       },
       "llm": {
-        "title": "AI music assistant options",
+        "title": "AI assistant options",
         "description": "Leave endpoint/key blank to follow the selected data source (default: HA's extended_openai_conversation config); filling them overrides it.",
         "data": {
           "llm_source": "Data source: which AI assistant entry to borrow the endpoint/key from (empty = first one)",
@@ -141,9 +143,9 @@
           "llm_model": "Model name (custom mode; leave empty = provider default)",
           "llm_persona_name": "Assistant name the LLM uses for itself (e.g. 小智; empty = generic music assistant)",
           "llm_timeout_sec": "Request timeout in seconds",
-          "llm_appliance_keywords": "Extra appliance keywords (comma-separated; a match skips LLM)",
-          "llm_chat_keywords": "Chat/reminder keywords (comma-separated; a match keeps the bridge quiet and leaves it to Xiaoai)",
-          "llm_force_keywords": "Force-LLM keywords (comma-separated; a match always goes to the LLM, overriding appliance/song/chat rules)"
+          "llm_keyword_whitelist": "Keyword whitelist (comma-separated; a match forces the LLM, checked before song routing)",
+          "llm_keyword_blacklist": "Keyword blacklist (comma-separated; a match keeps the bridge quiet and leaves it to HA/Xiaoai)",
+          "llm_keyword_priority": "Which list wins when both match (default: whitelist)"
         }
       },
       "camera": {
@@ -178,6 +180,20 @@
           "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
           "home_window_min": "At-home window in minutes (default 10)",
           "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
+        }
+      },
+      "add_module": {
+        "title": "Add features",
+        "description": "Choose which optional modules appear in the options menu. This only controls menu visibility; it does not change the feature switches. Come back here any time to uncheck a module.",
+        "data": {
+          "added_modules": "Optional modules to show"
+        }
+      },
+      "remove_module": {
+        "title": "Remove features",
+        "description": "Choose modules to remove. Removing hides the module from the menu, turns its feature switch OFF, and clears ALL its config (address / token / device list / mappings). This cannot be undone.",
+        "data": {
+          "removed_modules": "Modules to remove (checking one disables and clears its config)"
         }
       }
     }

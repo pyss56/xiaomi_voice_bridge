@@ -70,9 +70,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
+          # 正文来自仓库内的 RELEASE_NOTES.md（push 前就写好并 review 过），
+          # 不再用 --generate-notes —— 单 commit 无 PR 时它只生成一行 compare 链接。
           gh release create "$VERSION" \
             --title "Xiaomi Voice Bridge $VERSION" \
             --target "$GITHUB_SHA" \
-            --generate-notes \
+            --notes-file RELEASE_NOTES.md \
             --latest
-          echo "::notice::已创建 Release $VERSION"
+          echo "::notice::已创建 Release $VERSION（正文取自 RELEASE_NOTES.md）"

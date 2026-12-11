@@ -5,16 +5,22 @@ classified into one of five buckets. Only the last one reaches the LLM:
 
   control   - stop / playlist / next / previous / shuffle / favorite / pause
               (already handled by the xiaomi_voice_command event listener)
-  appliance - 空调 / 洗衣 / 灯 / 窗帘 / ... (owned by HA automations)
   song      - a concrete point-song request (歌名 or 歌手 present)
-  chat      - 提醒 / 闹钟 / 计时 / 天气 / 几点 / 闲聊... (Xiaoai answers these
-              natively; the bridge must stay quiet or the user hears two replies)
+  blacklist - 空调 / 灯 / 提醒 / 闹钟 / 天气 ... bridge stays quiet; whatever
+              said it (HA automation or Xiaoai itself) answers it, not us
   llm       - everything else, e.g. "心情有点低落，帮我放歌"
 
-``llm_force_keywords`` (comma-separated) overrides the middle buckets: any
-utterance containing one of them goes straight to ``llm`` even if it also
-looks like an appliance / concrete song / chat phrase. Playback control
-(stop / next / playlist) still wins, so a force keyword never hijacks them.
+Two comma-separated keyword lists steer the middle buckets:
+
+  llm_keyword_whitelist - a hit forces the llm bucket (checked before song),
+                          replacing 1.5.x ``llm_force_keywords``.
+  llm_keyword_blacklist - a hit keeps the bridge quiet (checked after song so
+                          a song titled 《闹钟》 still plays), replacing 1.5.x
+                          ``llm_appliance_keywords`` + ``llm_chat_keywords``.
+
+If both lists hit the same utterance, ``llm_keyword_priority`` decides
+(``whitelist`` default -> llm, ``blacklist`` -> quiet). Playback control always
+wins, so neither keyword list can hijack stop / next / playlist.
 
 For the llm bucket this module:
   1. asks the one-api chat endpoint (the same backend as the HA conversation
@@ -154,51 +160,60 @@ def _norm(value):
 
 
 def classify_command(command, cfg):
-    """Classify an utterance. Returns 'control' | 'appliance' | 'song' | 'chat' | 'llm'.
+    """Classify an utterance. Returns 'control' | 'song' | 'blacklist' | 'llm'.
 
     Pure function: no I/O, safe to unit-test. 'control' also covers stop
-    phrases, which the event listener owns. ``llm_force_keywords`` (comma
-    separated) short-circuits to 'llm' for every non-control bucket.
+    phrases, which the event listener owns. The whitelist forces 'llm' before
+    the song check; the blacklist keeps the bridge quiet after it. When both
+    hit, ``llm_keyword_priority`` decides.
     """
     cmd = (command or "").strip()
     if not cmd:
         return "none"
+    cfg = cfg or {}
 
-    # 1) 播放控制 / 停止 -- 事件监听器已经处理
+    # 1) 播放控制 / 停止 -- 事件监听器已经处理，黑白名单都不能劫持
     from . import playlist_player
     from .music_player import STOP_PHRASES
     stop_words = tuple(
-        p.strip() for p in str((cfg or {}).get("stop_keywords") or "").split(",") if p.strip()
+        p.strip() for p in str(cfg.get("stop_keywords") or "").split(",") if p.strip()
     ) or STOP_PHRASES
     if playlist_player.is_playlist_or_control(cmd, cfg) or any(w in cmd for w in stop_words):
         return "control"
 
-    # 2) 强制走大模型 -- 用户配置的 llm_force_keywords 优先于家电/点歌/闲聊判定。
-    #    放在 control 之后：停止/播放控制仍归事件监听器，避免误伤（否则"停止"也会被
-    #    LLM 抢答）。其余情况只要命中关键词，一律进 LLM 分支。
-    force_words = _as_list((cfg or {}).get("llm_force_keywords"))
-    if any(w in cmd for w in force_words):
+    # 2) 解析两张表。新键存在就完全以新键为准（含空串 = 用户清空）；
+    #    没保存过新键时回退到 1.5.x 旧键 + 内置词表，兼容尚未重存配置的条目。
+    if "llm_keyword_whitelist" in cfg:
+        white_words = _as_list(cfg.get("llm_keyword_whitelist"))
+    else:
+        white_words = _as_list(cfg.get("llm_force_keywords"))
+    if "llm_keyword_blacklist" in cfg:
+        black_words = _as_list(cfg.get("llm_keyword_blacklist"))
+    else:
+        black_words = _as_list(cfg.get("llm_appliance_keywords")) + _as_list(cfg.get("llm_chat_keywords"))
+        if not cfg.get("llm_appliance_keywords") and not cfg.get("llm_chat_keywords"):
+            black_words = list(APPLIANCE_MARKERS) + list(CHAT_MARKERS)
+    white_hit = any(w in cmd for w in white_words)
+    black_hit = any(w in cmd for w in black_words)
+
+    # 3) 两表同时命中 -- 按用户配置的优先级裁决，低优先级不再处理。
+    if white_hit and black_hit:
+        return "llm" if str(cfg.get("llm_keyword_priority") or "whitelist") != "blacklist" else "blacklist"
+
+    # 4) 仅白名单命中 -- 强制走大模型（点歌之前，替代 1.5.x force）
+    if white_hit:
         return "llm"
 
-    # 3) 家电 -- HA 自动化已经处理，不要让 LLM 抢话
-    custom_appliances = _as_list((cfg or {}).get("llm_appliance_keywords"))
-    appliance_words = custom_appliances or APPLIANCE_MARKERS
-    if any(w in cmd for w in appliance_words):
-        return "appliance"
-
-    # 4) 明确点歌 -- 交给现有 play 流程（歌名/歌手必须是具体的）
+    # 5) 明确点歌 -- 放在黑名单之前，避免《闹钟》《时间都去哪儿了》被误吞
     matched = _match_voice_command(cmd, cfg)
     if matched and _is_concrete_song(matched):
         return "song"
 
-    # 5) 提醒/闹钟/天气/闲聊 -- 小爱原生会答，桥接不抢话（否则两声）
-    chat_words = _as_list((cfg or {}).get("llm_chat_keywords"))
-    if chat_words and any(w in cmd for w in chat_words):
-        return "chat"
-    if not chat_words and any(w in cmd for w in CHAT_MARKERS):
-        return "chat"
+    # 6) 仅黑名单命中 -- 家电/闲聊都归桥接闭嘴，交给 HA 自动化或小爱
+    if black_hit:
+        return "blacklist"
 
-    # 6) 其余走 LLM
+    # 7) 其余走 LLM
     return "llm"
 
 
@@ -388,7 +403,7 @@ async def _llm_chat(hass, cfg, system, user, temperature=0.4):
             _LOGGER.warning(
                 "xiaomi_voice_bridge ai_music: LLM 端点/密钥缺失——当前模式 %s；"
                 "ha_oneapi 需 HA 的 extended_openai_conversation 配好端点/密钥，"
-                "custom 需在「AI 音乐助手」里手填 API 地址与 Key。LLM 功能暂不介入",
+                "custom 需在「AI 助手」里手填 API 地址与 Key。LLM 功能暂不介入",
                 str((cfg or {}).get("llm_mode") or "ha_oneapi"),
             )
         return None

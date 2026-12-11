@@ -17,7 +17,7 @@ from homeassistant.helpers import area_registry as ar_mod
 from homeassistant.helpers import device_registry as dr_mod
 from homeassistant.helpers import entity_registry as er_mod
 
-from . import DEFAULT_CONFIG, DOMAIN, _RUNTIME_SALT
+from . import DEFAULT_CONFIG, DOMAIN, _RUNTIME_SALT, _keyword_options
 
 
 def _speaker_options(hass):
@@ -139,8 +139,11 @@ def _source_field(hass, domain, field, current):
 
 
 def _llm_schema(current, hass):
-    """Schema for the independent 'AI 音乐助手' config entry."""
+    """Schema for the AI assistant section of the options flow."""
     cur = {**DEFAULT_CONFIG, **(current or {})}
+    # 用原始存储（未并默认值）解析关键词，旧字段才能正确迁移、内置词表才会预填。
+    kw = _keyword_options(current)
+    cur.update(kw)
     mode = str(cur.get("llm_mode") or "ha_oneapi")
     if mode not in ("ha_oneapi", "custom"):
         mode = "ha_oneapi"
@@ -164,9 +167,17 @@ def _llm_schema(current, hass):
         vol.Optional("llm_persona_name", default=cur.get("llm_persona_name", "")): str,
         vol.Optional("llm_timeout_sec", default=float(cur["llm_timeout_sec"])):
             vol.All(vol.Coerce(float), vol.Range(min=1, max=60)),
-        vol.Optional("llm_appliance_keywords", default=cur.get("llm_appliance_keywords", "")): str,
-        vol.Optional("llm_chat_keywords", default=cur.get("llm_chat_keywords", "")): str,
-        vol.Optional("llm_force_keywords", default=cur.get("llm_force_keywords", "")): str,
+        vol.Optional("llm_keyword_whitelist", default=cur["llm_keyword_whitelist"]): str,
+        # 命中黑名单 = 桥接闭嘴（家电交给 HA、闲聊交给小爱）；默认预填内置词表。
+        vol.Optional("llm_keyword_blacklist", default=cur["llm_keyword_blacklist"]): str,
+        # 两表同时命中时的裁决：默认白名单优先（走大模型）。
+        vol.Optional("llm_keyword_priority", default=cur["llm_keyword_priority"]):
+            selector.SelectSelector(
+                selector.SelectSelectorConfig(options=[
+                    selector.SelectOptionDict(value="whitelist", label="白名单优先（命中大模型词即走大模型）"),
+                    selector.SelectOptionDict(value="blacklist", label="黑名单优先（命中闭嘴词即不答）"),
+                ], mode="dropdown")
+            ),
     })
 
 
@@ -442,6 +453,54 @@ def _schema(hass, current, playlist_options=None):
 # 选项分节：一个条目装下所有可选项，不再一个模块一个条目。
 # 顺序即菜单顺序；键同时用于 options.step.<step> 的文案。
 SECTION_STEPS = ("main", "llm", "camera", "washer", "presence")
+# 这三个不是通用功能：默认不在菜单里露面，用户通过「添加功能」勾选后才显示。
+# 只控制菜单可见性，不改变 *_enabled 的功能开关（服务/端点照常按开关注册）。
+ADDABLE_MODULES = ("camera", "washer", "presence")
+MODULE_LABELS = {
+    "camera": "摄像头（NVR 对讲 / 实时流 / 抓拍）",
+    "washer": "洗衣机（程序控制）",
+    "presence": "爱快在场（路由器终端判定）",
+}
+# 删除模块时从 options 里清掉的键。清空后该模块回到「从未添加」的初始态：
+# 运行时由 DEFAULT_CONFIG / site_config / local_site.py 的兜底值接管。
+MODULE_CONFIG_KEYS = {
+    "camera": (
+        "camera_enabled", "nvr_api", "nvr_user", "nvr_password", "cam_map",
+        "default_cam", "go2rtc_rtsp", "stream_map", "ffmpeg_path",
+    ),
+    "washer": ("washer_enabled", "washer_devices"),
+    "presence": (
+        "presence_enabled", "ikuai_source", "ikuai_host", "ikuai_token",
+        "home_window_min", "members",
+    ),
+}
+# 删除时必须把开关显式写成 False：site_config._switched_on 把「键不存在」
+# 当作开启（兼容 1.5.0 前的配置），只 pop 掉开关会让功能在菜单消失后继续跑。
+MODULE_SWITCH_KEYS = {
+    "camera": "camera_enabled",
+    "washer": "washer_enabled",
+    "presence": "presence_enabled",
+}
+
+
+def _added_modules(stored):
+    """Parse the modules the user added via the menu (comma-separated)."""
+    return [m for m in ADDABLE_MODULES if m in [x.strip() for x in str((stored or {}).get("added_modules") or "").split(",")]]
+
+
+def _clear_module_config(data, module):
+    """清空模块配置并显式关闭开关（删除=停用+清空）。"""
+    out = dict(data or {})
+    for key in MODULE_CONFIG_KEYS.get(module, ()):
+        out.pop(key, None)
+    if module == "washer":
+        # 每台设备的默认程序是动态键 program__<device_id>，一并清掉。
+        for key in [k for k in out if k.startswith("program__")]:
+            out.pop(key, None)
+    # 关键：显式写 False，不能只删键（删键会被 _switched_on 当作开启）。
+    if switch := MODULE_SWITCH_KEYS.get(module):
+        out[switch] = False
+    return out
 
 
 class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -479,7 +538,55 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
     """Options = a menu of sections: 点歌 / LLM / 摄像头 / 洗衣机 / 爱快在场。"""
 
     async def async_step_init(self, user_input=None):
-        return self.async_show_menu(step_id="init", menu_options=list(SECTION_STEPS))
+        # 主配置 + AI 助手始终可见；可选模块只在用户「添加」后出现。
+        # 「删除功能」只在至少添加过一个模块后才有意义，平时不占菜单。
+        added = _added_modules(self._stored())
+        steps = ["main", "llm"] + added + ["add_module"]
+        if added:
+            steps.append("remove_module")
+        return self.async_show_menu(step_id="init", menu_options=steps)
+
+    async def async_step_add_module(self, user_input=None):
+        """Add optional modules to the options menu (visibility only)."""
+        if user_input is None:
+            current = _added_modules(self._stored())
+            opts = [
+                selector.SelectOptionDict(value=m, label=MODULE_LABELS[m])
+                for m in ADDABLE_MODULES
+            ]
+            return self.async_show_form(
+                step_id="add_module",
+                data_schema=vol.Schema({
+                    vol.Optional("added_modules", default=current): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=opts, multiple=True, mode="list")
+                    ),
+                }),
+            )
+        # 只更新 visible 列表；功能开关与其它节的配置一律不动。
+        chosen = [m for m in ADDABLE_MODULES if m in (user_input.get("added_modules") or [])]
+        data = {**self.config_entry.options, "added_modules": ",".join(chosen)}
+        return self.async_create_entry(title="", data=data)
+
+    async def async_step_remove_module(self, user_input=None):
+        """Remove optional modules from the menu and clear their config."""
+        added = _added_modules(self._stored())
+        if user_input is None:
+            opts = [selector.SelectOptionDict(value=m, label=MODULE_LABELS[m]) for m in added]
+            return self.async_show_form(
+                step_id="remove_module",
+                data_schema=vol.Schema({
+                    vol.Optional("removed_modules", default=[]): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=opts, multiple=True, mode="list")
+                    ),
+                }),
+            )
+        removed = [m for m in ADDABLE_MODULES if m in (user_input.get("removed_modules") or [])]
+        data = dict(self.config_entry.options)
+        for module in removed:
+            data = _clear_module_config(data, module)
+        # 从可见列表摘掉被删的模块；从没添加的选项不会被列出来，自然也不会被删。
+        data["added_modules"] = ",".join(m for m in added if m not in removed)
+        return self.async_create_entry(title="", data=data)
 
     def _stored(self):
         return {**self.config_entry.data, **self.config_entry.options}

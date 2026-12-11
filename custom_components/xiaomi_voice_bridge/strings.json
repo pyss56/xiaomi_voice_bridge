@@ -31,7 +31,7 @@
         }
       },
       "llm": {
-        "title": "AI 音乐助手配置",
+        "title": "AI 助手配置",
         "description": "控制 LLM 介入的开关与端点。两种模式：跟随 HA 的 AI 助手（推荐）/ 自建 OpenAI 兼容端点（手填地址与 Key）。",
         "data": {
           "llm_mode": "LLM 模式：跟随 HA 的 AI 助手（推荐）或自建端点",
@@ -44,9 +44,9 @@
           "llm_model": "【自建模式】模型名（留空 = 用端点默认模型）",
           "llm_persona_name": "大模型自称（如 小智；留空 = 家庭音乐助手）",
           "llm_timeout_sec": "请求超时秒数",
-          "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）",
-          "llm_chat_keywords": "闲聊/提醒词（逗号分隔，命中则桥接不出声，交给小爱）",
-          "llm_force_keywords": "强制走大模型关键词（逗号分隔，命中即走大模型，优先于家电/点歌/闲聊）"
+          "llm_keyword_whitelist": "关键词白名单（逗号分隔，命中则强制走大模型；优先于点歌判定）",
+          "llm_keyword_blacklist": "关键词黑名单（逗号分隔，命中则桥接闭嘴，交给 HA 自动化或小爱；优先于点歌之后判定）",
+          "llm_keyword_priority": "黑白名单同时命中时的优先级（默认白名单优先）"
         }
       },
       "camera": {
@@ -94,10 +94,12 @@
         "description": "选择要改的部分。点歌与音箱是主体；其余可选项关掉后不注册任何服务与端点。",
         "menu_options": {
           "main": "点歌与音箱（Subsonic / 音箱 / 关键词）",
-          "llm": "AI 音乐助手（LLM）",
+          "llm": "AI 助手（LLM）",
           "camera": "摄像头（NVR 对讲 / 实时流 / 抓拍）",
           "washer": "洗衣机（程序控制）",
-          "presence": "爱快在场（路由器终端判定）"
+          "presence": "爱快在场（路由器终端判定）",
+          "add_module": "添加功能（摄像头 / 洗衣机 / 爱快在场）",
+          "remove_module": "删除功能（清空对应配置）"
         }
       },
       "main": {
@@ -129,7 +131,7 @@
         }
       },
       "llm": {
-        "title": "AI 音乐助手选项",
+        "title": "AI 助手选项",
         "description": "控制 LLM 介入的开关与端点。两种模式：跟随 HA 的 AI 助手（推荐）/ 自建 OpenAI 兼容端点（手填地址与 Key）。",
         "data": {
           "llm_mode": "LLM 模式：跟随 HA 的 AI 助手（推荐）或自建端点",
@@ -142,9 +144,9 @@
           "llm_model": "【自建模式】模型名（留空 = 用端点默认模型）",
           "llm_persona_name": "大模型自称（如 小智；留空 = 家庭音乐助手）",
           "llm_timeout_sec": "请求超时秒数",
-          "llm_appliance_keywords": "额外家电词（逗号分隔，命中则不走 LLM）",
-          "llm_chat_keywords": "闲聊/提醒词（逗号分隔，命中则桥接不出声，交给小爱）",
-          "llm_force_keywords": "强制走大模型关键词（逗号分隔，命中即走大模型，优先于家电/点歌/闲聊）"
+          "llm_keyword_whitelist": "关键词白名单（逗号分隔，命中则强制走大模型；优先于点歌判定）",
+          "llm_keyword_blacklist": "关键词黑名单（逗号分隔，命中则桥接闭嘴，交给 HA 自动化或小爱；优先于点歌之后判定）",
+          "llm_keyword_priority": "黑白名单同时命中时的优先级（默认白名单优先）"
         }
       },
       "camera": {
@@ -179,6 +181,20 @@
           "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
           "home_window_min": "At-home window in minutes (default 10)",
           "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
+        }
+      },
+      "add_module": {
+        "title": "添加功能",
+        "description": "勾选要在配置菜单中显示的可选模块。这里只控制菜单可见性，不改变功能开关本身；已添加的模块随时可以回来取消勾选。",
+        "data": {
+          "added_modules": "要显示的可选模块"
+        }
+      },
+      "remove_module": {
+        "title": "删除功能",
+        "description": "勾选要删除的模块。删除会把它从配置菜单移除、关闭其功能开关，并清空它的全部配置项（地址/令牌/设备清单/映射）。此操作不可撤销。",
+        "data": {
+          "removed_modules": "要删除的模块（勾选即停用并清空其配置）"
         }
       }
     }
