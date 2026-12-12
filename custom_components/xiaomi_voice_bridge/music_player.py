@@ -878,10 +878,15 @@ async def async_setup(hass):
             return
 
         # 2) Subsonic search -> song id + title/artist
+        # 歌手名请求（"播放胡彦斌的歌曲" -> keyword="", artist="胡彦斌"）要的是这位
+        # 歌手的一串歌，不是随便一首，所以多取一些结果（后面按歌手过滤去重）。
+        artist_only = bool(artist_hint) and not keyword
         query = f"{artist_hint} {keyword}" if artist_hint and keyword else (keyword or artist_hint)
         params = {
             "u": cfg["user"], "t": _lx_token(cfg), "s": cfg["salt"],
-            "v": "1.16.1", "c": "ha", "query": query, "songCount": "20",
+            "v": "1.16.1", "c": "ha", "query": query,
+            # 多取一些：歌手队列要靠它们凑整张列表，裸歌手名也要够样本判断。
+            "songCount": "50",
         }
         try:
             async with session.get(
@@ -896,6 +901,52 @@ async def async_setup(hass):
             _LOGGER.warning("xiaomi_voice_bridge: no result for %r", query)
             return
         attr = lambda a, k: (re.search(r'\b%s="([^"]*)"' % k, a) or [None, ""])[1]
+
+        # 2b) 歌手队列：把搜索到的该歌手曲目按顺序整队列播放。
+        #     以前这里也走「挑一首」的逻辑，于是「播放胡彦斌的歌曲」只播了一首，
+        #     跟用户说的「歌曲」不符。现在列出全部命中，去重、排开伴奏版，
+        #     用 start_playlist 起队列（首曲 + 自动续播 + 预加载）。
+        #     裸歌手名（"播放胡彦斌"，没有「的歌」）也能识别：结果里若有 2+ 首
+        #     记在他名下且没有同名歌曲，就当成歌手。
+        tag_songs = [
+            {"id": attr(t, "id"), "title": attr(t, "title"), "artist": attr(t, "artist")}
+            for t in tags
+        ]
+        from . import ai_music
+        if not artist_only and keyword and not artist_hint:
+            if ai_music.looks_like_artist(keyword, tag_songs):
+                _LOGGER.info(
+                    "xiaomi_voice_bridge: %r looks like an artist, using artist queue", keyword
+                )
+                artist_hint, keyword, artist_only = keyword, "", True
+
+        if artist_only:
+            from . import playlist_player
+            artist_hits = ai_music.artist_song_list(tag_songs, artist_hint)
+            if artist_hits:
+                _LOGGER.info(
+                    "xiaomi_voice_bridge: artist queue %r -> %d songs",
+                    artist_hint, len(artist_hits),
+                )
+                queued = await playlist_player.start_playlist(
+                    hass, cfg, speaker, "", f"{artist_hint}的歌", artist_hits,
+                    shuffle=("随机" in (command or "")),
+                    # 歌手队列按顺序播；不继承全局 play_mode，否则设过「单曲循环」
+                    # 会变成整晚只放同一首。
+                    mode="sequential",
+                    announcement=f"好的，为你播放{artist_hint}的歌曲",
+                )
+                if queued:
+                    return
+                _LOGGER.warning(
+                    "xiaomi_voice_bridge: artist queue for %r failed to start, "
+                    "falling back to a single song", artist_hint,
+                )
+            else:
+                _LOGGER.info(
+                    "xiaomi_voice_bridge: no track of %r in results, falling back", artist_hint
+                )
+
         # An "ideal" hit = artist matches AND title is exactly the requested song.
         # Only that skips the LLM; everything else (wrong artist, 翻唱/童声/Live
         # variant, or just a substring match) is handed to the LLM for a pick so

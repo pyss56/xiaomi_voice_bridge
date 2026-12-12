@@ -3,6 +3,29 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-12 — 1.8.1
+
+`播放胡彦斌的歌曲` used to play exactly one track. Artist-only requests now build a queue.
+
+The utterance already parsed correctly (`keyword=""`, `artist="胡彦斌"`), but `play`
+still ran the point-song selector, so `_ideal()` matched the first hit by that artist
+and `start_single_queue` stopped after it. The user asked for *songs*, got one song.
+Now an artist-only request goes through `ai_music.artist_song_list()`: keep every hit
+whose artist really is that singer, drop duplicate titles (same song from several
+albums), push accompaniment/instrumental versions to the end, cap at 30, then start a
+normal queue via `start_playlist()` (first song + auto-advance + preload).
+
+Two related fixes in the same path:
+
+- `start_playlist()` accepts an `announcement` argument, so the queue can say
+  「好的，为你播放胡彦斌的歌曲」 instead of the generic 「即将播放歌单…」.
+- A bare `播放胡彦斌` (no 「的歌」) is detected by `looks_like_artist()`: 2+ results
+  credited to that exact name and no same-named track means the user meant the artist.
+  This remains a heuristic — a one-track artist still falls back to single-song.
+
+The queue also forces `mode="sequential"` instead of inheriting the global
+`play_mode`, otherwise a configured repeat-one would loop one song all night.
+
 ## 2026-12-12 — 1.8.0
 
 Generalize the washer-only module into appliance control, gated by a master switch and an entity allowlist.

@@ -365,6 +365,73 @@ def pick_song(song_list, title, artist, prefer_calm=False):
     }
 
 
+ARTIST_QUEUE_LIMIT = 30
+# 伴奏 / 纯音乐 / 混音版不是「这位歌手的歌」的主体，排到队尾而不是混在前面。
+_ARTIST_NOISE_MARKERS = ("伴奏", "纯音乐", "karaoke", "instrumental", "remix", "dj版")
+
+
+def artist_song_list(songs, artist, limit=ARTIST_QUEUE_LIMIT):
+    """Build an ordered playlist for an artist-only request.
+
+    "播放胡彦斌的歌曲" must NOT collapse into a single track: search3 already
+    returns the artist's tracks in relevance order, so keep every hit whose
+    artist really is that singer, drop duplicate titles (the same song in
+    several versions), push accompaniment/instrumental versions to the end,
+    and cap the queue.
+
+    Returns [] when nothing matches -- the caller then falls back to the
+    single-song path so a misspelled name still plays something.
+    """
+    q = _norm(artist)
+    if not q:
+        return []
+    picked, seen, noise = [], set(), []
+    for song in songs or []:
+        sid = str(song.get("id") or "").strip()
+        title = str(song.get("title") or "").strip()
+        singer = str(song.get("artist") or "").strip()
+        if not sid or not title:
+            continue
+        sa = _norm(singer)
+        if not (sa == q or q in sa):
+            continue
+        # 同名不同版本（「红颜」/「红颜 (Live)」/「红颜【伴奏】」）算同一首，
+        # 只留搜索结果里靠前的那一版，避免整张列表被同一首歌的版本塞满。
+        base = re.sub(r"[（(【\[].*?[)）】\]]", "", title)
+        key = _norm(base) or _norm(title)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        item = {"id": sid, "title": title, "artist": singer or artist}
+        low = (title + " " + singer).lower()
+        if any(m in low for m in _ARTIST_NOISE_MARKERS):
+            noise.append(item)
+        else:
+            picked.append(item)
+    picked.extend(noise)
+    return picked[:limit]
+
+
+def looks_like_artist(query, songs):
+    """True when a bare query is a singer name rather than a song title.
+
+    "播放胡彦斌" (without 「的歌」) lands in the point-song path with
+    keyword=胡彦斌, artist="". If the search results credit 2+ tracks to that
+    exact name and none of them is titled that way, the user means the artist,
+    so the caller switches to the artist queue.
+    """
+    q = _norm(query)
+    if not q:
+        return False
+    credited = 0
+    for song in songs or []:
+        if _norm(song.get("title")) == q:
+            return False  # 有同名歌曲 -> 是歌名，不是歌手
+        if _norm(song.get("artist")) == q:
+            credited += 1
+    return credited >= 2
+
+
 _LLM_MISSING_WARNED = False
 
 

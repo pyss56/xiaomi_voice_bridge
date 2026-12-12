@@ -552,12 +552,16 @@ async def stop_queue(hass, speaker):
     return True
 
 
-async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=False, mode=None):
+async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=False, mode=None,
+                         announcement=None):
     """Build a queue and play its first song.
 
     play mode priority: an explicit "随机" in the voice command (shuffle=True)
     > a per-call ``mode`` from the panel > the integration's configured
     ``play_mode`` > sequential. Accepted modes: sequential | repeat_one | shuffle.
+
+    ``announcement`` overrides the default "即将播放歌单<name>" TTS line -- the
+    artist queue ("播放胡彦斌的歌曲") needs a sentence that reads naturally.
     """
     if not songs:
         _LOGGER.warning("xiaomi_voice_bridge playlist %r has no songs", name)
@@ -594,15 +598,16 @@ async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=F
         await stop_queue(hass, speaker)
         return False
     session = async_get_clientsession(hass)
+    say = announcement or f"即将播放歌单{name}"
     ok = await push_song(hass, session, cfg, cloud, device_id, speaker, songs[order[0]], announce=True,
-                         announcement=f"即将播放歌单{name}")
+                         announcement=say)
     if not ok:
         _LOGGER.warning(
             "xiaomi_voice_bridge playlist %s: first push failed, retrying once", speaker
         )
         await asyncio.sleep(1.0)
         ok = await push_song(hass, session, cfg, cloud, device_id, speaker, songs[order[0]],
-                             announce=True, announcement=f"即将播放歌单{name}")
+                             announce=True, announcement=say)
     if ok:
         _start_watcher(hass, speaker)
         _start_preload(hass, speaker)
