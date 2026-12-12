@@ -34,7 +34,9 @@ DEF_PLAYLIST_PREFIXES = (
     "播放榜单", "榜单",  # leaderboards are playlists too (榜单·抖快榜 etc.)
 )
 DEF_FAVORITE_PHRASES = ("收藏", "加入我喜爱", "我喜欢")
-DEF_NEXT_PHRASES = ("下一首", "下首歌", "切歌", "下一曲")
+# "下一首歌"/"换首歌" 这类整句也收进来；"换一首周杰伦的歌" 不是连续子串，
+# 不会被误判成切歌。
+DEF_NEXT_PHRASES = ("下一首", "下首歌", "下一曲", "切歌", "换首歌", "换一首歌")
 DEF_PREV_PHRASES = ("上一首", "上首歌", "上一曲")
 DEF_SHUFFLE_PHRASES = ("随机播放", "随机")
 DEF_PAUSE_PHRASES = ("暂停", "先停")
@@ -364,17 +366,30 @@ def _start_preload(hass, speaker):
         queue["_preload_task"] = hass.async_create_task(_run())
 
 
-async def _advance(hass, speaker, direction):
-    """Move queue position by direction (+1/-1) and push that song."""
+async def _advance(hass, speaker, direction, from_voice=False):
+    """Move queue position by direction (+1/-1) and push that song.
+
+    Returns a status string, not a bool, because the caller needs to tell
+    "nothing to do" apart from "already handled":
+      ok        - moved and pushed
+      debounced - the auto-advance just did it (< ADVANCE_DEBOUNCE_SEC ago)
+      end       - past the last song and repeat is off
+      none      - no queue for this speaker
+      fail      - push kept failing; playback is stuck
+
+    ``from_voice`` matters at the end of the queue: an auto-advance must stop
+    there (the list is over), but a **voice** "next" should not kill the music
+    -- the caller falls back to the speaker's own next (`_device_skip`).
+    """
     queue = _queues(hass).get(speaker)
     if not queue or not queue.get("order"):
-        return False
+        return "none"
     now = time.time()
     if now - queue.get("_last_advance_ts", 0.0) < ADVANCE_DEBOUNCE_SEC:
         _LOGGER.info(
             "xiaomi_voice_bridge playlist %s: duplicate advance ignored", speaker
         )
-        return False
+        return "debounced"
     queue["_last_advance_ts"] = now
     order = queue["order"]
     new_pos = queue.get("pos", 0) + direction
@@ -383,6 +398,13 @@ async def _advance(hass, speaker, direction):
     elif new_pos >= len(order):
         if queue.get("repeat"):
             new_pos = 0
+        elif from_voice:
+            # 语音点「下一首」时队列已到底：不停止播放，交给设备自己切歌。
+            _LOGGER.info(
+                "xiaomi_voice_bridge playlist %s: voice next at end of queue -> device skip",
+                speaker,
+            )
+            return "end"
         else:
             _LOGGER.info("xiaomi_voice_bridge playlist %s: end of queue -> stop", speaker)
             cloud, device_id, _diag = _miot_credentials(hass, speaker)
@@ -392,18 +414,19 @@ async def _advance(hass, speaker, direction):
                 except Exception as err:
                     _LOGGER.debug("xiaomi_voice_bridge end stop failed: %s", err)
             await stop_queue(hass, speaker)
-            return False
+            return "end"
     queue["pos"] = new_pos
     queue["generation"] = queue.get("generation", 0) + 1
     queue["started_at"] = time.time()
     queue["_last_pos"] = 0.0
+    queue.pop("_seen_dur", None)
     song = _current_song(queue)
     if not song:
-        return False
+        return "none"
     cfg = _get_config(hass)
     cloud, device_id, _diag = _miot_credentials(hass, speaker)
     if cloud is None or not device_id:
-        return False
+        return "fail"
     session = async_get_clientsession(hass)
     ok = await push_song(hass, session, cfg, cloud, device_id, speaker, song, announce=False)
     if not ok:
@@ -420,7 +443,7 @@ async def _advance(hass, speaker, direction):
         queue["_skip_count"] = 0
         _start_watcher(hass, speaker)
         _start_preload(hass, speaker)
-        return True
+        return "ok"
     skipped = int(queue.get("_skip_count", 0)) + 1
     queue["_skip_count"] = skipped
     if skipped <= 3 and len(order) > 1:
@@ -429,9 +452,32 @@ async def _advance(hass, speaker, direction):
             speaker, song.get("title"), skipped,
         )
         queue["_last_advance_ts"] = 0.0
-        return await _advance(hass, speaker, direction)
+        return await _advance(hass, speaker, direction, from_voice=from_voice)
     queue["_skip_count"] = 0
     _LOGGER.error("xiaomi_voice_bridge playlist %s: push keeps failing, stopping", speaker)
+    return "fail"
+
+
+async def _device_skip(hass, speaker, direction):
+    """Fall back to the speaker's OWN next/previous (no bridge queue).
+
+    Used when a voice "next" arrives with no queue, or when the queue is
+    already at its end: the user asked for different music, so let Xiaoai
+    continue its own list instead of doing nothing / stopping playback.
+    """
+    cloud, device_id, diag = _miot_credentials(hass, speaker)
+    if cloud is None or not device_id:
+        _LOGGER.info("xiaomi_voice_bridge device skip: no creds for %s (%s)", speaker, diag)
+        return False
+    session = async_get_clientsession(hass)
+    tries = ("next", "play_next") if direction > 0 else ("previous", "prev", "play_previous")
+    for act in tries:
+        try:
+            if await _ubus_play_operation(session, cloud, device_id, act):
+                _LOGGER.info("xiaomi_voice_bridge device skip %s via %s", speaker, act)
+                return True
+        except Exception as err:  # noqa: BLE001 - 固件差异，继续试下一个名字
+            _LOGGER.debug("xiaomi_voice_bridge device skip %s %s failed: %s", speaker, act, err)
     return False
 
 
@@ -455,7 +501,15 @@ async def _watch_queue(hass, speaker, generation):
             if not st:
                 continue
             song = _current_song(queue)
-            expected = (song or {}).get("duration", 0)
+            # Queue songs built from a search result (artist queue, LLM list)
+            # carry no duration metadata, so `expected` used to be 0 and the
+            # "status idle + no duration" branch below could never fire -> the
+            # watcher polled forever and the queue appeared stuck.
+            # Remember the duration the speaker reported for this song and use it
+            # as the expected length from then on.
+            if st.get("duration"):
+                queue["_seen_dur"] = st["duration"]
+            expected = (song or {}).get("duration", 0) or queue.get("_seen_dur", 0)
             dur = st.get("duration") or expected
             pos = st.get("position", 0)
             status = st.get("status", -1)
@@ -476,7 +530,8 @@ async def _watch_queue(hass, speaker, generation):
             guarded = elapsed >= min_play  # don't trust an idle status right after start
             finished = guarded and (
                 (dur > 0 and pos >= dur - TAIL_SEC) or wrapped or (
-                    status in (0, 3) and dur == 0 and expected > 0 and pos == 0))
+                    status in (0, 3) and dur == 0 and pos == 0
+                    and (expected > 0 or last_pos > 0)))
             if finished:
                 _LOGGER.info("xiaomi_voice_bridge playlist %s song finished (pos=%.1f dur=%.1f wrapped=%s)",
                              speaker, pos, dur, wrapped)
@@ -665,8 +720,14 @@ def extend_queue(hass, speaker, songs):
     return True
 
 
-async def handle_command(hass, command, speaker):
-    """Route a voice command to playlist control. Return True if handled."""
+async def handle_command(hass, command, speaker, device_fallback=True):
+    """Route a voice command to playlist control. Return True if handled.
+
+    ``device_fallback``: when a next/previous cannot be served from the bridge
+    queue (no queue, or already at the end), ask the speaker itself to skip.
+    Callers that already do their own ubus fallback (the `media_control`
+    service) pass False so a skip is never issued twice.
+    """
     command = (command or "").strip()
     if not command:
         return False
@@ -704,11 +765,36 @@ async def handle_command(hass, command, speaker):
             hass.data.setdefault(DOMAIN, {}).pop(PLAYLIST_CACHE_KEY, None)
         return ok
 
-    # Next / previous
+    # Next / previous. A queue hit is the good case; otherwise (no queue at all,
+    # e.g. after the single song ended and cleared it, or at the end of a list)
+    # let the speaker skip its own track. Doing nothing here was the bug behind
+    # "下一首没反应，卡在当前这首".
     if any(p in command for p in nxt):
-        return await _advance(hass, speaker, +1)
+        status = await _advance(hass, speaker, +1, from_voice=True)
+        if status in ("ok", "debounced"):
+            return True
+        _LOGGER.info(
+            "xiaomi_voice_bridge next %r: queue=%s -> device skip", command, status
+        )
+        if not device_fallback:
+            return False
+        if status in ("end", "fail"):
+            # 队列已交还给音箱自己播，我们的 watcher 必须退场：否则它会把
+            # 音箱新放的歌当成「队列里那首放完了」，再触发一次 advance/stop。
+            await stop_queue(hass, speaker)
+        return await _device_skip(hass, speaker, +1)
     if any(p in command for p in prv):
-        return await _advance(hass, speaker, -1)
+        status = await _advance(hass, speaker, -1, from_voice=True)
+        if status in ("ok", "debounced"):
+            return True
+        _LOGGER.info(
+            "xiaomi_voice_bridge previous %r: queue=%s -> device skip", command, status
+        )
+        if not device_fallback:
+            return False
+        if status in ("end", "fail"):
+            await stop_queue(hass, speaker)
+        return await _device_skip(hass, speaker, -1)
 
     # Pause: pause ubus, mark queue paused so watcher won't advance
     if any(p in command for p in pau):

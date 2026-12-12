@@ -663,7 +663,9 @@ async def _handle_media_control(call: ServiceCall) -> dict:
 
     if action in ("next", "previous"):
         phrase = "下一首" if action == "next" else "上一首"
-        if await pp.handle_command(hass, phrase, speaker):
+        # 面板按钮自己会走下面的 ubus 兜底，所以这里不许 queue 层再兜一次，
+        # 否则一次点击可能切两首。
+        if await pp.handle_command(hass, phrase, speaker, device_fallback=False):
             return {"ok": True, "via": "queue", "action": action}
 
     if action == "toggle":

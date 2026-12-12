@@ -3,6 +3,35 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-12 — 1.8.2
+
+`下一首` did nothing (or stopped the music) once the queue was gone. Voice skip now falls back to the speaker.
+
+Two holes, both visible in the live log for one session:
+
+1. `下一首` arriving with **no queue** logged only `poll: new cmd '下一首歌'` and then
+   nothing — `handle_command` returned False and the event listener has no ubus
+   fallback (only the `media_control` panel service had one). After a single song
+   finished and cleared its queue, every later `下一首` was a no-op.
+2. `下一首` arriving on a **one-song queue** hit `end of queue -> stop`: `_advance`
+   ran out of order entries and called `ubus stop`, so asking for the next song
+   killed playback instead of moving on.
+
+`_advance` now returns a status (`ok / debounced / end / none / fail`) instead of a
+bool, and `handle_command` falls back to `_device_skip()` (ubus `next` / `play_next`,
+`previous` / `prev` / `play_previous`) when the queue cannot serve the request. The
+fallback drops the bridge queue first, otherwise the watcher would treat the
+speaker's new track as "our song finished" and stop it. An **auto**-advance at the
+end of a list still stops, as it should — only the voice path hands control back.
+The `media_control` service passes `device_fallback=False` because it already does
+its own ubus retry; without that a single panel click could skip twice.
+
+Also: `换首歌` / `换一首歌` now count as next (previously they fell through to the
+LLM, which asked "换首什么风格的？"), and the watcher remembers the duration the
+speaker reported for the current song (`_seen_dur`). Search-derived queue entries
+(artist queue, LLM list) carry no duration metadata, so the "idle with no duration"
+finish check could never fire and such a queue could sit on one track forever.
+
 ## 2026-12-12 — 1.8.1
 
 `播放胡彦斌的歌曲` used to play exactly one track. Artist-only requests now build a queue.
