@@ -23,6 +23,8 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .quiet import keyword_options as _keyword_options
+
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN = "xiaomi_voice_bridge"
@@ -33,18 +35,9 @@ DOMAIN = "xiaomi_voice_bridge"
 # A stable value within a run keeps stream URLs and token checks consistent.
 _RUNTIME_SALT = secrets.token_hex(16)
 
-# 1.6.0 起：家电词 + 小爱原生会答的闲聊词合并成一份「关键词黑名单」内置默认值。
-# 表单里预填这份词表；用户保存过就以用户填的为准（含清空）。
-# 注意与 ai_music 的分类顺序配合：黑名单判定在点歌之后，避免《闹钟》这类歌名被误吞。
-BUILTIN_LLM_BLACKLIST = (
-    "空调,制冷,制热,送风,除湿,风速,温度,暖气,冷气,"
-    "洗衣,洗衣服,洗衣机,烘干,甩干,窗帘,灯,风扇,电扇,"
-    "加湿,净化,插座,门锁,扫地,拖地,热水器,冰箱,电视,机顶盒,开灯,关灯,"
-    "提醒,闹钟,叫我起床,叫我,计时,倒计时,定时,"
-    "几点,现在时间,今天几号,星期几,日期,天气,气温,"
-    "下雨,限号,新闻,笑话,讲个故事,翻译,算一下,计算,"
-    "股票,汇率,日程,会议,备忘"
-)
+# 内置「闭嘴词表」在 quiet.py：它只由代码提供，用户不能逐词编辑，只能整体开关
+# （`builtin_quiet_enabled`）。放独立模块是为了让 ai_music / config_flow / 单测
+# 共用同一份表与解析逻辑，不在三个地方各存一份词表然后逐渐走样。
 
 DEFAULT_CONFIG = {
     "base_url": "https://music.example.com/rest",
@@ -81,7 +74,11 @@ DEFAULT_CONFIG = {
     "llm_model": "",                # 自建模式下手填；留空 = 用端点默认模型
     "llm_persona_name": "",         # 大模型自称（如 小智）；留空 = 家庭音乐助手
     "llm_timeout_sec": 8.0,
-    "llm_keyword_blacklist": BUILTIN_LLM_BLACKLIST,  # 命中则桥接闭嘴（家电/闲聊合并），默认内置词表
+    # 1.8.3：内置闭嘴词表整体开关。开=代码里的 BUILTIN_QUIET_MARKERS 生效；
+    # 关=整表失效（某台设备不认其中某个词时，用户可以整体绕开）。
+    "builtin_quiet_enabled": True,
+    # 只存用户**自己**加的闭嘴词；内置词不在这里（见上）。
+    "llm_keyword_blacklist": "",
     "llm_keyword_whitelist": "",    # 命中则强制走大模型
     "llm_keyword_priority": "whitelist",  # whitelist | blacklist：两者同时命中时的裁决优先级
     # ---- 可选项开关（1.5.0 起：都在同一个条目里，不再一个模块一个条目）----
@@ -479,34 +476,6 @@ async def _conversation_poller(hass):
             raise
         except Exception as err:
             _LOGGER.debug("xiaomi_voice_bridge poller error: %s", err)
-
-
-def _keyword_options(stored):
-    """Resolve the three LLM keyword options, folding in 1.5.x keys.
-
-    1.6.0 merges 额外家电词 + 闲聊词 into ``llm_keyword_blacklist`` and renames
-    ``llm_force_keywords`` to ``llm_keyword_whitelist``. Fold old values in only
-    when the new key was never saved; an explicit value (including an empty
-    string = 用户清空) always wins. Both `_get_config` (runtime) and the config
-    flow (form defaults) call this so the two views can never disagree.
-    """
-    stored = stored or {}
-    out = {
-        "llm_keyword_blacklist": str(stored.get("llm_keyword_blacklist", BUILTIN_LLM_BLACKLIST)),
-        "llm_keyword_whitelist": str(stored.get("llm_keyword_whitelist", "")),
-        "llm_keyword_priority": str(stored.get("llm_keyword_priority", "whitelist")),
-    }
-    if "llm_keyword_blacklist" not in stored:
-        legacy = _as_list(stored.get("llm_appliance_keywords")) + _as_list(stored.get("llm_chat_keywords"))
-        if legacy:
-            out["llm_keyword_blacklist"] = ",".join(
-                dict.fromkeys(_as_list(BUILTIN_LLM_BLACKLIST) + legacy)
-            )
-    if "llm_keyword_whitelist" not in stored:
-        legacy_w = str(stored.get("llm_force_keywords") or "")
-        if legacy_w:
-            out["llm_keyword_whitelist"] = legacy_w
-    return out
 
 
 def _get_config(hass):

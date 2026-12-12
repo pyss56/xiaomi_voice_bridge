@@ -43,8 +43,9 @@
           "llm_model": "Model name (custom mode; leave empty = provider default)",
           "llm_persona_name": "Assistant name the LLM uses for itself (e.g. 小智; empty = generic music assistant)",
           "llm_timeout_sec": "Request timeout in seconds",
+          "builtin_quiet_enabled": "Built-in quiet table (appliances / small talk / native Xiaoai commands like volume and mute): on = whole table applies, off = whole table disabled",
           "llm_keyword_whitelist": "Keyword whitelist (comma-separated; a match forces the LLM, checked before song routing)",
-          "llm_keyword_blacklist": "Keyword blacklist (comma-separated; a match keeps the bridge quiet and leaves it to HA/Xiaoai)",
+          "llm_keyword_blacklist": "Extra quiet words (comma-separated; your own additions only — the built-in table is the switch above)",
           "llm_keyword_priority": "Which list wins when both match (default: whitelist)"
         }
       }
@@ -108,8 +109,9 @@
           "llm_model": "Model name (custom mode; leave empty = provider default)",
           "llm_persona_name": "Assistant name the LLM uses for itself (e.g. 小智; empty = generic music assistant)",
           "llm_timeout_sec": "Request timeout in seconds",
+          "builtin_quiet_enabled": "Built-in quiet table (appliances / small talk / native Xiaoai commands like volume and mute): on = whole table applies, off = whole table disabled",
           "llm_keyword_whitelist": "Keyword whitelist (comma-separated; a match forces the LLM, checked before song routing)",
-          "llm_keyword_blacklist": "Keyword blacklist (comma-separated; a match keeps the bridge quiet and leaves it to HA/Xiaoai)",
+          "llm_keyword_blacklist": "Extra quiet words (comma-separated; your own additions only — the built-in table is the switch above)",
           "llm_keyword_priority": "Which list wins when both match (default: whitelist)"
         }
       },

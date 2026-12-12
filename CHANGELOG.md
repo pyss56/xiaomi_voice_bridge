@@ -3,6 +3,46 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-12 — 1.8.3
+
+音响说「好的，音量已调低，请多注意保暖。」—— 谁说的？答案是 **LLM 写的、音桥念的**，
+音量一点没动。
+
+Live log, one utterance:
+
+```
+18:51:53.129  poll: new cmd '音量调到百分之二十' from media_player.xiaomi_x6a_1fd9_play_control
+18:51:53.149  .play: LLM fallback for '音量调到百分之二十'
+18:51:53.282  tts:xiaomi_miot ok '让我想想'
+18:51:54.243  tts:xiaomi_miot ok '好的，音量已调低，请多注意保暖。'
+```
+
+「音量」既不在播放控制词表、也不在旧的内置闭嘴表里，于是 `classify_command`
+一路落到最后的 LLM 分支；LLM 的 system prompt 只要求输出 `{"reply", "songs"}`，
+**没有任何调用 HA 服务的能力**（整个组件 `volume`/`音量` 零命中，日志里也没有一次
+音量写入）。所以它编了一句确认，还答错了数值：用户说「调到百分之二十」，它说
+「已调低」。
+
+根因不是「少了一个词」，而是内置表被预填进用户可编辑字段：用户一保存就冻结成
+快照，代码再改表对老配置完全不生效（线上 options 里就是这样一份 184 字快照）。
+
+1.8.3 改成：
+
+* 内置表搬到 `quiet.py`，只由代码提供，加入小爱原生指令（音量 / 声音 / 静音 /
+  小声 / 大声 / 调到百分之）。
+* 唯一可用操作是**整体开关** `builtin_quiet_enabled`（默认开）。某台设备不认其中
+  某个说法时，关掉整表、用自己的额外词补 —— 不需要改代码，也不会陷入「一个词一个
+  词删」。
+* `llm_keyword_blacklist` 只保留用户自己加的额外词；老配置里的整份内置快照在读取
+  时被剥掉（`quiet.keyword_options` 纯函数，运行时与表单共用），下次保存表单就只留
+  用户的词。
+* `ai_music` 里那份 `APPLIANCE_MARKERS` / `CHAT_MARKERS` 兜底删除 —— 同一张表之前
+  在三个地方各存一份，改一处忘两处。
+* 顺序没动：内置表仍在「明确点歌」之后判定，`播放声音` / `播放静音` 这类歌名照样点。
+
+代价写在 README 里：关掉整表后，原本被吞的家电 / 闲聊句子会一路走到 LLM，可能被
+模型编一句「已帮你提醒」。
+
 ## 2026-12-12 — 1.8.2
 
 `下一首` did nothing (or stopped the music) once the queue was gone. Voice skip now falls back to the speaker.

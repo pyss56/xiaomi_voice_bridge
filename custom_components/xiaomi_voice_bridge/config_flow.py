@@ -141,7 +141,8 @@ def _source_field(hass, domain, field, current):
 def _llm_schema(current, hass):
     """Schema for the AI assistant section of the options flow."""
     cur = {**DEFAULT_CONFIG, **(current or {})}
-    # 用原始存储（未并默认值）解析关键词，旧字段才能正确迁移、内置词表才会预填。
+    # 用原始存储（未并默认值）解析关键词：旧字段才能正确迁移，且 1.8.3 起会把
+    # 用户字段里残留的内置表快照剥掉，表单只显示用户自己加的额外词。
     kw = _keyword_options(current)
     cur.update(kw)
     mode = str(cur.get("llm_mode") or "ha_oneapi")
@@ -168,7 +169,10 @@ def _llm_schema(current, hass):
         vol.Optional("llm_timeout_sec", default=float(cur["llm_timeout_sec"])):
             vol.All(vol.Coerce(float), vol.Range(min=1, max=60)),
         vol.Optional("llm_keyword_whitelist", default=cur["llm_keyword_whitelist"]): str,
-        # 命中黑名单 = 桥接闭嘴（家电交给 HA、闲聊交给小爱）；默认预填内置词表。
+        # 1.8.3：内置闭嘴词表整体开关（家电/闲聊/小爱原生指令）。整表只能开或关，
+        # 不逐个词暴露 —— 某台设备不认其中某个说法时，关掉整表再自己补词。
+        vol.Optional("builtin_quiet_enabled", default=bool(cur.get("builtin_quiet_enabled", True))): bool,
+        # 这里只填**自己额外**要闭嘴的词；内置词表由上面的开关控制，不再预填。
         vol.Optional("llm_keyword_blacklist", default=cur["llm_keyword_blacklist"]): str,
         # 两表同时命中时的裁决：默认白名单优先（走大模型）。
         vol.Optional("llm_keyword_priority", default=cur["llm_keyword_priority"]):

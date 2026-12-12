@@ -14,9 +14,14 @@ Two comma-separated keyword lists steer the middle buckets:
 
   llm_keyword_whitelist - a hit forces the llm bucket (checked before song),
                           replacing 1.5.x ``llm_force_keywords``.
-  llm_keyword_blacklist - a hit keeps the bridge quiet (checked after song so
+  llm_keyword_blacklist - the user's extra quiet words (checked after song so
                           a song titled 《闹钟》 still plays), replacing 1.5.x
                           ``llm_appliance_keywords`` + ``llm_chat_keywords``.
+
+The bulk of the quiet words live in a code-owned table (家电 / 闲聊 / 小爱原生
+指令 such as 音量 / 静音) controlled by the single ``builtin_quiet_enabled``
+switch — 1.8.3 moved it out of the editable field so a saved config can no
+longer freeze an old copy of the table.
 
 If both lists hit the same utterance, ``llm_keyword_priority`` decides
 (``whitelist`` default -> llm, ``blacklist`` -> quiet). Playback control always
@@ -50,6 +55,7 @@ from . import (
     _match_voice_command,
     _miot_credentials,
 )
+from .quiet import BUILTIN_QUIET_WORDS, builtin_quiet_on
 from .music_player import _tts, push_song
 
 SYSTEM_PROMPT = (
@@ -116,26 +122,16 @@ VAGUE_MUSIC_MARKERS = (
     "适合", "陪我", "解闷", "提神", "治愈", "伤感", "励志", "欢快", "舒缓",
     "安静", "来一首", "来首", "点歌",
 )
-# 家电命令词：这些由 HA 自动化处理，音桥不抢
-APPLIANCE_MARKERS = (
-    "空调", "制冷", "制热", "送风", "除湿", "风速", "温度", "暖气", "冷气",
-    "洗衣", "洗衣服", "洗衣机", "烘干", "甩干", "窗帘", "灯", "风扇", "电扇",
-    "加湿", "净化", "插座", "门锁", "扫地", "拖地", "热水器", "冰箱", "电视",
-    "机顶盒", "开灯", "关灯",
-)
+# 家电命令词 / 小爱自己就会答的闲聊词 / 小爱原生指令（音量等）只有一处定义：
+# quiet.py 的 BUILTIN_QUIET_WORDS。以前这里还各留一份 APPLIANCE_MARKERS /
+# CHAT_MARKERS 当兜底，同一张表三处并存，改一处忘两处。
+# 为什么要闭嘴：以前"九点整提醒我"落到 llm，音乐 LLM 回"好的，我会在九点准时
+# 提醒您"（并不真的建提醒），小爱原生也答一次 -> 用户听到两遍。音量更糟：LLM
+# 回"音量已调低"却什么都没调，编造确认比不答更误导。
+# 注意顺序：先判断"明确点歌"，再看闭嘴表，避免《闹钟》《时间都去哪儿了》被误吞。
+
 # 泛化歌名，不构成明确点歌
 GENERIC_TITLES = ("歌", "歌曲", "音乐", "首歌", "一首歌", "点歌", "歌单", "榜单")
-
-# 非音乐、且小爱自己会答的指令：桥接一律不抢话。
-# 之前"九点整提醒我"落到 llm，被音乐 LLM 回了一句"好的，我会在九点准时提醒您"
-# （并不真的建提醒），同时小爱原生也答一次 -> 用户听到两遍。
-# 注意顺序：先判断"明确点歌"，再看这里，避免《闹钟》《时间都去哪儿了》被误吞。
-CHAT_MARKERS = (
-    "提醒", "闹钟", "叫我起床", "叫我", "计时", "倒计时", "定时",
-    "几点", "现在时间", "今天几号", "星期几", "日期", "天气", "气温",
-    "下雨", "限号", "新闻", "笑话", "讲个故事", "翻译", "算一下", "计算",
-    "股票", "汇率", "日程", "会议", "备忘",
-)
 
 # 用户表达"舒缓/放松/治愈/睡前"等情绪时，钢琴版/纯音乐反而最贴合，
 # 必须保留甚至优先，绝不能无脑降权剔除。"原唱"是正面词，不当作改编版。
@@ -166,6 +162,13 @@ def classify_command(command, cfg):
     phrases, which the event listener owns. The whitelist forces 'llm' before
     the song check; the blacklist keeps the bridge quiet after it. When both
     hit, ``llm_keyword_priority`` decides.
+
+    1.8.3: the quiet side has two parts — ``builtin_quiet_enabled`` gates the
+    code-owned table (家电 / 闲聊 / 小爱原生指令 like 音量), and
+    ``llm_keyword_blacklist`` holds only the user's extra words. Turning the
+    switch off disables the whole built-in table at once; it is deliberately
+    not word-editable, so a device that rejects one phrase can be worked around
+    without a code change.
     """
     cmd = (command or "").strip()
     if not cmd:
@@ -181,8 +184,9 @@ def classify_command(command, cfg):
     if playlist_player.is_playlist_or_control(cmd, cfg) or any(w in cmd for w in stop_words):
         return "control"
 
-    # 2) 解析两张表。新键存在就完全以新键为准（含空串 = 用户清空）；
-    #    没保存过新键时回退到 1.5.x 旧键 + 内置词表，兼容尚未重存配置的条目。
+    # 2) 解析用户两张表 + 内置表总开关。内置表（家电/闲聊/小爱原生指令）不在
+    #    用户字段里，由 builtin_quiet_enabled 整体开关（1.8.3）——可编辑字段只
+    #    存用户自己加的额外词，所以老配置里那份内置快照不会再冻结行为。
     if "llm_keyword_whitelist" in cfg:
         white_words = _as_list(cfg.get("llm_keyword_whitelist"))
     else:
@@ -191,10 +195,13 @@ def classify_command(command, cfg):
         black_words = _as_list(cfg.get("llm_keyword_blacklist"))
     else:
         black_words = _as_list(cfg.get("llm_appliance_keywords")) + _as_list(cfg.get("llm_chat_keywords"))
-        if not cfg.get("llm_appliance_keywords") and not cfg.get("llm_chat_keywords"):
-            black_words = list(APPLIANCE_MARKERS) + list(CHAT_MARKERS)
+    builtin_on = builtin_quiet_on(cfg)
     white_hit = any(w in cmd for w in white_words)
-    black_hit = any(w in cmd for w in black_words)
+    user_hit = any(w in cmd for w in black_words)
+    # 内置表命中：音量/静音这类小爱原生指令也在这里，桥接没有对应能力，
+    # 抢过来只会编一句「已调好」，所以整表闭嘴。
+    builtin_hit = builtin_on and any(w in cmd for w in BUILTIN_QUIET_WORDS)
+    black_hit = user_hit or builtin_hit
 
     # 3) 两表同时命中 -- 按用户配置的优先级裁决，低优先级不再处理。
     if white_hit and black_hit:
@@ -218,7 +225,8 @@ def classify_command(command, cfg):
     if matched and _is_concrete_song(matched):
         return "song"
 
-    # 7) 仅黑名单命中 -- 家电/闲聊都归桥接闭嘴，交给 HA 自动化或小爱
+    # 7) 命中闭嘴词 -- 内置表（家电/闲聊/小爱原生指令，整体开关）或用户自己加的
+    #    额外词。桥接一句话都不说，交给 HA 自动化或小爱自己答。
     if black_hit:
         return "blacklist"
 

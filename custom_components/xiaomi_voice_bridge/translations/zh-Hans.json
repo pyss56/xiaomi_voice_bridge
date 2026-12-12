@@ -44,8 +44,9 @@
           "llm_model": "【自建模式】模型名（留空 = 用端点默认模型）",
           "llm_persona_name": "大模型自称（如 小智；留空 = 家庭音乐助手）",
           "llm_timeout_sec": "请求超时秒数",
+          "builtin_quiet_enabled": "内置闭嘴词表（家电 / 闲聊 / 小爱原生指令如音量、静音）：开着整表生效，关掉整表失效",
           "llm_keyword_whitelist": "关键词白名单（逗号分隔，命中则强制走大模型；优先于点歌判定）",
-          "llm_keyword_blacklist": "关键词黑名单（逗号分隔，命中则桥接闭嘴，交给 HA 自动化或小爱）",
+          "llm_keyword_blacklist": "额外闭嘴词（逗号分隔，只填你自己要加的；内置表见上面的开关）",
           "llm_keyword_priority": "黑白名单同时命中时的优先级（默认白名单优先）"
         }
       }
@@ -110,8 +111,9 @@
           "llm_model": "【自建模式】模型名（留空 = 用端点默认模型）",
           "llm_persona_name": "大模型自称（如 小智；留空 = 家庭音乐助手）",
           "llm_timeout_sec": "请求超时秒数",
+          "builtin_quiet_enabled": "内置闭嘴词表（家电 / 闲聊 / 小爱原生指令如音量、静音）：开着整表生效，关掉整表失效",
           "llm_keyword_whitelist": "关键词白名单（逗号分隔，命中则强制走大模型；优先于点歌判定）",
-          "llm_keyword_blacklist": "关键词黑名单（逗号分隔，命中则桥接闭嘴，交给 HA 自动化或小爱）",
+          "llm_keyword_blacklist": "额外闭嘴词（逗号分隔，只填你自己要加的；内置表见上面的开关）",
           "llm_keyword_priority": "黑白名单同时命中时的优先级（默认白名单优先）"
         }
       },
