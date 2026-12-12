@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    background:#f4f6f8; color:#212121; padding:28px; width:820px;
+  }
+  .card {
+    background:#fff; border-radius:12px; box-shadow:0 2px 10px rgba(0,0,0,.08);
+    overflow:hidden; margin-bottom:18px;
+  }
+  .head { padding:18px 24px 14px; border-bottom:1px solid #eceff1; }
+  .head h2 { font-size:17px; font-weight:600; }
+  .head p { font-size:12px; color:#757575; margin-top:6px; }
+  .section-title {
+    font-size:12px; font-weight:600; color:#1976d2; text-transform:uppercase;
+    letter-spacing:.5px; padding:18px 24px 6px;
+  }
+  .row { padding:10px 24px; }
+  .row label { display:block; font-size:13px; font-weight:500; margin-bottom:6px; }
+  .row .hint { font-size:11px; color:#9e9e9e; margin-top:5px; line-height:1.5; }
+  .input {
+    width:100%; border:1px solid #cfd8dc; border-radius:8px; padding:10px 12px;
+    font-size:13px; color:#424242; background:#fff; font-family:inherit;
+  }
+  .input.mono { font-family:Consolas, "Courier New", monospace; color:#1565c0; }
+  .switch-row {
+    display:flex; align-items:center; justify-content:space-between; padding:10px 24px;
+  }
+  .switch-row span { font-size:13px; font-weight:500; }
+  .sw {
+    width:40px; height:22px; border-radius:11px; background:#1976d2; position:relative; flex:none;
+  }
+  .sw::after {
+    content:""; position:absolute; right:3px; top:3px; width:16px; height:16px;
+    border-radius:50%; background:#fff;
+  }
+  .sw.off { background:#bdbdbd; }
+  .sw.off::after { right:auto; left:3px; }
+  .dropdown {
+    width:100%; border:1px solid #cfd8dc; border-radius:8px; padding:10px 12px;
+    font-size:13px; color:#424242; display:flex; justify-content:space-between; align-items:center;
+  }
+  .dropdown .caret { color:#9e9e9e; }
+  .footer { padding:16px 24px 22px; display:flex; justify-content:flex-end; }
+  .btn { padding:10px 24px; border-radius:20px; font-size:13px; font-weight:500; color:#fff; background:#1976d2; }
+  .note { font-size:11px; color:#9e9e9e; text-align:center; margin-top:4px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="head">
+    <h2>AI 助手</h2>
+    <p>大模型配置与语音分流。留空即沿用默认行为。</p>
+  </div>
+
+  <div class="section-title">基础</div>
+  <div class="switch-row"><span>启用大模型（LLM）</span><div class="sw"></div></div>
+  <div class="switch-row"><span>情绪点歌兜底</span><div class="sw"></div></div>
+  <div class="switch-row"><span>点歌无匹配时让 LLM 挑歌</span><div class="sw"></div></div>
+  <div class="row">
+    <label>数据源</label>
+    <div class="dropdown"><span>自动（第一个可用条目）</span><span class="caret">▾</span></div>
+    <div class="hint">软引用：跟随已配置的 OpenAI 兼容集成，端点与密钥不重复存。</div>
+  </div>
+
+  <div class="section-title">关键词分流</div>
+  <div class="row">
+    <label>关键词白名单（命中则强制走大模型）</label>
+    <div class="input mono">帮我查，帮我看看、帮我算</div>
+    <div class="hint">优先于点歌与黑名单判定；播放控制除外。</div>
+  </div>
+  <div class="row">
+    <label>关键词黑名单（命中则桥接闭嘴）</label>
+    <div class="input mono">&lt;内置家电/闲聊词表&gt;,开灯,几点</div>
+    <div class="hint">默认预填内置词表；保存过就以你的为准，可故意清空。</div>
+  </div>
+  <div class="row">
+    <label>黑白名单同时命中时的优先级</label>
+    <div class="dropdown"><span>白名单优先</span><span class="caret">▾</span></div>
+  </div>
+  <div class="row">
+    <label>大模型自称</label>
+    <div class="input mono">&lt;助手名&gt;</div>
+    <div class="hint">如填「小智」，LLM 会以小智自居并用第一人称回答；留空 = 家庭音乐助手。</div>
+  </div>
+
+  <div class="section-title">接口</div>
+  <div class="row">
+    <label>API 地址</label>
+    <div class="input mono">https://&lt;服务端点&gt;/v1/chat/completions</div>
+  </div>
+  <div class="row">
+    <label>API Key</label>
+    <div class="input mono">••••••••••••••••</div>
+  </div>
+  <div class="row">
+    <label>模型名（留空 = 端点默认模型）</label>
+    <div class="input mono">&lt;模型名&gt;</div>
+  </div>
+  <div class="footer"><span class="btn">提交</span></div>
+</div>
+<div class="note">↑ 所有地址 / Key / 名称均为示意占位符，非真实数据</div>
+</body>
+</html>

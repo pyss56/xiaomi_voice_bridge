@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    background:#f4f6f8; color:#212121; padding:28px; width:960px;
+  }
+  .wrap { display:flex; gap:24px; }
+  .col { flex:1; }
+  .card {
+    background:#fff; border-radius:12px; box-shadow:0 2px 10px rgba(0,0,0,.08);
+    overflow:hidden; margin-bottom:20px;
+  }
+  .card-head { padding:18px 22px 14px; border-bottom:1px solid #eceff1; }
+  .card-head h2 { font-size:17px; font-weight:600; }
+  .card-head p { font-size:12px; color:#757575; margin-top:6px; line-height:1.6; }
+  .menu-item {
+    display:flex; align-items:center; padding:14px 22px; gap:14px;
+    border-bottom:1px solid #f0f2f4; font-size:14px;
+  }
+  .menu-item:last-child { border-bottom:none; }
+  .menu-item .ico {
+    width:30px; height:30px; border-radius:8px; background:#e8f0fe; color:#1976d2;
+    display:flex; align-items:center; justify-content:center; font-size:14px; flex:none;
+  }
+  .menu-item .txt { flex:1; }
+  .menu-item .sub { font-size:11px; color:#9e9e9e; margin-top:2px; }
+  .menu-item .arrow { color:#bdbdbd; font-size:18px; }
+  .tag {
+    font-size:10px; padding:2px 8px; border-radius:10px; background:#f1f8e9; color:#558b2f;
+  }
+  .tag.warn { background:#fff3e0; color:#ef6c00; }
+  .dialog-head {
+    display:flex; align-items:center; justify-content:space-between;
+    padding:18px 22px; border-bottom:1px solid #eceff1;
+  }
+  .dialog-head h3 { font-size:16px; font-weight:600; }
+  .x { color:#9e9e9e; font-size:20px; }
+  .desc { padding:16px 22px 4px; font-size:12px; color:#616161; line-height:1.7; }
+  .opt { display:flex; align-items:center; gap:12px; padding:11px 22px; font-size:13px; }
+  .box {
+    width:18px; height:18px; border:2px solid #1976d2; border-radius:4px; flex:none;
+    display:flex; align-items:center; justify-content:center; color:#fff; font-size:12px;
+  }
+  .box.on { background:#1976d2; }
+  .box.off { background:#fff; border-color:#bdbdbd; }
+  .btn-row { display:flex; justify-content:flex-end; gap:12px; padding:18px 22px 22px; }
+  .btn {
+    padding:9px 22px; border-radius:20px; font-size:13px; font-weight:500;
+  }
+  .btn.ghost { color:#1976d2; background:#fff; border:1px solid #1976d2; }
+  .btn.primary { color:#fff; background:#1976d2; }
+  .note {
+    font-size:11px; color:#9e9e9e; text-align:center; margin-top:14px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="col">
+    <div class="card">
+      <div class="card-head">
+        <h2>Xiaomi Voice Bridge · 配置</h2>
+        <p>一个条目装下所有配置。可选模块需先「添加功能」才在此显示。</p>
+      </div>
+      <div class="menu-item"><div class="ico">♪</div><div class="txt">语音点歌<div class="sub">Subsonic · 音箱 · 关键词（必需）</div></div><div class="arrow">›</div></div>
+      <div class="menu-item"><div class="ico">✦</div><div class="txt">AI 助手<div class="sub">LLM · 关键词黑白名单 · 自称</div></div><div class="arrow">›</div></div>
+      <div class="menu-item"><div class="ico">▣</div><div class="txt">摄像头 <span class="tag">已添加</span><div class="sub">对讲 / 实时流 / 抓拍</div></div><div class="arrow">›</div></div>
+      <div class="menu-item"><div class="ico">◫</div><div class="txt">洗衣机 <span class="tag">已添加</span><div class="sub">程序控制</div></div><div class="arrow">›</div></div>
+      <div class="menu-item"><div class="ico">⌂</div><div class="txt">爱快在场<div class="sub">路由器终端判定（未添加）</div></div><div class="arrow">›</div></div>
+      <div class="menu-item"><div class="ico">＋</div><div class="txt">添加功能<div class="sub">让可选模块出现在菜单</div></div><div class="arrow">›</div></div>
+      <div class="menu-item"><div class="ico">－</div><div class="txt">删除功能<div class="sub">停用 + 清空对应配置</div></div><div class="arrow">›</div></div>
+    </div>
+    <div class="note">↑ 摄像头 / 洗衣机显示「已添加」，故菜单出现「删除功能」入口</div>
+  </div>
+
+  <div class="col">
+    <div class="card">
+      <div class="dialog-head"><h3>添加功能</h3><span class="x">×</span></div>
+      <div class="desc">勾选要在配置菜单中显示的可选模块。这里只控制菜单可见性，不改变功能开关本身；已添加的模块随时可以回来取消勾选。</div>
+      <div class="opt"><span class="box on">✓</span>摄像头（NVR 对讲 / 实时流 / 抓拍）</div>
+      <div class="opt"><span class="box on">✓</span>洗衣机（程序控制）</div>
+      <div class="opt"><span class="box off"></span>爱快在场（路由器终端判定）</div>
+      <div class="btn-row"><span class="btn ghost">取消</span><span class="btn primary">提交</span></div>
+    </div>
+    <div class="card">
+      <div class="dialog-head"><h3>删除功能</h3><span class="x">×</span></div>
+      <div class="desc">勾选要删除的模块。删除会把它从配置菜单移除、关闭其功能开关，并清空它的全部配置项（地址 / 令牌 / 设备清单 / 映射）。<b>此操作不可撤销。</b></div>
+      <div class="opt"><span class="box off"></span>摄像头（NVR 对讲 / 实时流 / 抓拍）</div>
+      <div class="opt"><span class="box off"></span>洗衣机（程序控制）</div>
+      <div class="btn-row"><span class="btn ghost">取消</span><span class="btn primary">提交</span></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
