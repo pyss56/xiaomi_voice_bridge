@@ -12,5 +12,5 @@
   "documentation": "https://github.com/pyss56/xiaomi_voice_bridge",
   "iot_class": "cloud_polling",
   "requirements": [],
-  "version": "1.7.0"
+  "version": "1.8.0"
 }

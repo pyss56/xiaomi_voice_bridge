@@ -204,16 +204,32 @@ def classify_command(command, cfg):
     if white_hit:
         return "llm"
 
-    # 5) 明确点歌 -- 放在黑名单之前，避免《闹钟》《时间都去哪儿了》被误吞
+    # 5) 家电接管（1.8.0）：勾选实体命中且有明确开/关动作 -> appliance 路由，
+    #    由事件监听器执行 HA 服务。要求「明确动作」才接管，像《天气预报》《闹钟》
+    #    这类歌名不会被误控；放在点歌之前是因为「打开空调」本就不是点歌。
+    from . import appliance as appliance_mod
+    if (appliance_mod.enabled(cfg)
+            and appliance_mod.mode(cfg) == appliance_mod.MODE_TAKEOVER
+            and appliance_mod.match(cmd, cfg)):
+        return "appliance"
+
+    # 6) 明确点歌 -- 放在黑名单之前，避免《闹钟》《时间都去哪儿了》被误吞
     matched = _match_voice_command(cmd, cfg)
     if matched and _is_concrete_song(matched):
         return "song"
 
-    # 6) 仅黑名单命中 -- 家电/闲聊都归桥接闭嘴，交给 HA 自动化或小爱
+    # 7) 仅黑名单命中 -- 家电/闲聊都归桥接闭嘴，交给 HA 自动化或小爱
     if black_hit:
         return "blacklist"
 
-    # 7) 其余走 LLM
+    # 8) 家电放行模式：命中勾选实体（无需动作）也闭嘴，交给 HA / 小爱。
+    #    放在黑名单和点歌之后，确保《空调》这类歌名仍能点。
+    if (appliance_mod.enabled(cfg)
+            and appliance_mod.mode(cfg) == appliance_mod.MODE_PASSTHROUGH
+            and appliance_mod.is_appliance_utterance(cmd, cfg)):
+        return "blacklist"
+
+    # 9) 其余走 LLM
     return "llm"
 
 

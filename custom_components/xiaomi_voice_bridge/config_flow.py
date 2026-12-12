@@ -217,6 +217,131 @@ def _washer_program_options():
     return options
 
 
+# 家电节：勾选这些域的 HA 实体。排除音桥自己的 play_control 与 conversation。
+_APPLIANCE_DOMAINS = ("light", "switch", "climate", "cover", "fan", "media_player",
+                      "humidifier", "water_heater", "vacuum", "lock", "valve", "button")
+
+
+def _appliance_entity_options(hass):
+    """「允许控制的家电」下拉：从 HA 实体注册表枚举可控实体，带区域名便于区分。"""
+    options = []
+    area_names, device_areas = {}, {}
+    ar = dr = er = None
+    try:
+        ar = ar_mod.async_get(hass)
+        dr = dr_mod.async_get(hass)
+        er = er_mod.async_get(hass)
+        area_names = {aid: a.name for aid, a in ar.areas.items()}
+        device_areas = {did: d.area_id for did, d in dr.devices.items()}
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("appliance entity options: registry failed: %s", err)
+
+    seen = set()
+    states = list(hass.states.async_all()) if hasattr(hass, "states") else []
+    for state in states:
+        eid = state.entity_id
+        domain = eid.split(".", 1)[0]
+        if domain not in _APPLIANCE_DOMAINS:
+            continue
+        # 音桥自己的播放控制实体不是「家电」，别混进来。
+        if eid.endswith("_play_control") or "xiaomi_voice_bridge" in eid:
+            continue
+        if eid in seen:
+            continue
+        seen.add(eid)
+        label = eid
+        try:
+            reg = er.async_get(eid) if er else None
+            name = None
+            if reg:
+                if reg.area_id and reg.area_id in area_names:
+                    name = area_names[reg.area_id] + " " + (reg.original_name or "")
+                elif reg.device_id and dr:
+                    dev = dr.devices.get(reg.device_id)
+                    area = area_names.get(device_areas.get(reg.device_id))
+                    name = ((dev.name if dev else None) or reg.original_name or "")
+                    if area:
+                        name = area + " " + name
+            if name:
+                label = f"{name}（{eid}）"
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("appliance label failed for %s: %s", eid, err)
+        options.append({"value": eid, "label": label})
+    options.sort(key=lambda o: o["value"])
+    if not options:
+        options = [{"value": "", "label": "（未在 HA 里发现可控实体）"}]
+    return options
+
+
+def _appliance_index(current):
+    """解析已存的 appliance_index（JSON 文本），坏数据当空。"""
+    raw = (current or {}).get("appliance_index")
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    return [i for i in parsed if isinstance(i, dict) and i.get("entity_id")] if isinstance(parsed, list) else []
+
+
+def _appliance_schema(hass, current):
+    """家电控制：总开关 + 模式 + 实体多选 + 每个实体的别名/类型/高级设置。
+
+    每个实体的字段用双下划线后缀（``alias__<eid>`` / ``kind__<eid>`` /
+    ``program__<eid>``），提交时打包成 ``appliance_index`` JSON。字段名带实体 id
+    里的点号，voluptuous 的 vol.Optional 接受任意字符串键，HA 表单能正常渲染。
+    """
+    from .appliance import KIND_GENERIC, KIND_WASHER, MODES, MODE_PASSTHROUGH
+
+    cur = current or {}
+    opts = _appliance_entity_options(hass)
+    valid = {o["value"] for o in opts if o["value"]}
+    existing = {str(i.get("entity_id")): i for i in _appliance_index(cur)}
+    selected = set(existing) & valid
+
+    schema = {
+        vol.Optional("appliance_enabled", default=bool(cur.get("appliance_enabled", False))): bool,
+        vol.Optional("appliance_mode", default=(
+            cur.get("appliance_mode") if cur.get("appliance_mode") in MODES else MODE_PASSTHROUGH
+        )): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=[
+                selector.SelectOptionDict(value=MODE_PASSTHROUGH,
+                                          label="放行（交给小爱 / HA 自动化，音桥闭嘴）"),
+                selector.SelectOptionDict(value="takeover",
+                                          label="接管（音桥直接控制并用 TTS 抢占）"),
+            ], mode="dropdown")
+        ),
+        vol.Optional("appliance_entities", default=sorted(selected)): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=opts, multiple=True, mode="list")
+        ),
+    }
+    kind_opts = [
+        selector.SelectOptionDict(value=KIND_GENERIC, label="普通家电（开 / 关）"),
+        selector.SelectOptionDict(value=KIND_WASHER, label="洗衣机（可选程序，高级设置）"),
+    ]
+    for eid in sorted(selected):
+        item = existing.get(eid, {})
+        schema[vol.Optional(f"alias__{eid}", default=str(item.get("aliases") or ""))]: str
+        cur_kind = str(item.get("kind") or KIND_GENERIC)
+        if cur_kind not in (KIND_GENERIC, KIND_WASHER):
+            cur_kind = KIND_GENERIC
+        schema[vol.Optional(f"kind__{eid}", default=cur_kind)]: selector.SelectSelector(
+            selector.SelectSelectorConfig(options=kind_opts, mode="dropdown")
+        )
+        if cur_kind == KIND_WASHER:
+            progs = {o["value"] for o in _washer_program_options()}
+            cur_prog = str(item.get("program") or "")
+            if cur_prog not in progs:
+                cur_prog = ""
+            schema[vol.Optional(f"prog__{eid}", default=cur_prog)]: selector.SelectSelector(
+                selector.SelectSelectorConfig(options=_washer_program_options(), mode="dropdown")
+            )
+            schema[vol.Optional(f"wdev__{eid}", default=str(item.get("washer_device_id") or ""))]: str
+    schema[vol.Optional(DELETE_FIELD, default=False)] = bool
+    return vol.Schema(schema)
+
+
 def _washer_schema(hass, current):
     """洗衣机配置：设备多选 + 每台设备的默认程序下拉 + 总开关。
 
@@ -361,22 +486,27 @@ def _schema(hass, current, playlist_options=None):
 
 # 选项分节：一个条目装下所有可选项，不再一个模块一个条目。
 # 顺序即菜单顺序；键同时用于 options.step.<step> 的文案。
-SECTION_STEPS = ("main", "llm", "washer")
-# 1.7.0 起摄像头与爱快在场已从音桥移除，洗衣机是唯一「更多功能」里可选的功能。
+SECTION_STEPS = ("main", "llm", "washer", "appliance")
+# 1.8.0：可选模块是「家电控制」与旧「洗衣机」；洗衣机作为家电的高级设置继续保留。
+# 1.7.0 起摄像头与爱快在场已从音桥移除（归属 3D/平面布局图模块）。
 # 「更多功能」只控制菜单可见性，不改变 *_enabled 的功能开关。
-ADDABLE_MODULES = ("washer",)
+ADDABLE_MODULES = ("washer", "appliance")
 MODULE_LABELS = {
-    "washer": "洗衣机（程序控制）",
+    "washer": "洗衣机（程序控制，旧版保留）",
+    "appliance": "家电控制（放行 / 接管）",
 }
 # 删除模块时从 options 里清掉的键。清空后该模块回到「从未添加」的初始态：
 # 运行时由 DEFAULT_CONFIG / site_config / local_site.py 的兜底值接管。
 MODULE_CONFIG_KEYS = {
     "washer": ("washer_enabled", "washer_devices"),
+    "appliance": ("appliance_enabled", "appliance_mode", "appliance_entities",
+                  "appliance_index"),
 }
 # 删除时必须把开关显式写成 False：site_config._switched_on 把「键不存在」
 # 当作开启（兼容 1.5.0 前的配置），只 pop 掉开关会让功能在菜单消失后继续跑。
 MODULE_SWITCH_KEYS = {
     "washer": "washer_enabled",
+    "appliance": "appliance_enabled",
 }
 # 每个可选功能页底部的「删除此功能」勾选框字段名（删除 = 停用 + 清空配置）。
 DELETE_FIELD = "delete_module"
@@ -395,6 +525,10 @@ def _clear_module_config(data, module):
     if module == "washer":
         # 每台设备的默认程序是动态键 program__<device_id>，一并清掉。
         for key in [k for k in out if k.startswith("program__")]:
+            out.pop(key, None)
+    if module == "appliance":
+        # 每个实体的别名/类型/程序是动态键，一并清掉。
+        for key in [k for k in out if k.startswith(("alias__", "kind__", "prog__", "wdev__"))]:
             out.pop(key, None)
     # 关键：显式写 False，不能只删键（删键会被 _switched_on 当作开启）。
     if switch := MODULE_SWITCH_KEYS.get(module):
@@ -511,3 +645,33 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
                 data.pop(key, None)
         data["washer_devices"] = json.dumps(devices, ensure_ascii=False)
         return await self._save(data)
+
+    async def async_step_appliance(self, user_input=None):
+        """家电控制：总开关 + 模式 + 实体清单 + 每实体高级设置。"""
+        if user_input is None:
+            return self.async_show_form(
+                step_id="appliance", data_schema=_appliance_schema(self.hass, self._stored())
+            )
+        data = dict(user_input)
+        # 页内删除：勾选后停用 + 清空，并从菜单移除。
+        if data.pop(DELETE_FIELD, False):
+            out = _clear_module_config(self.config_entry.options, "appliance")
+            out["added_modules"] = ",".join(m for m in _added_modules(self._stored()) if m != "appliance")
+            return self.async_create_entry(title="", data=out)
+        # 把「实体多选 + 每实体别名/类型/程序」打包成一个 appliance_index JSON，
+        # 并清掉散落的 alias__* / kind__* 等动态键。
+        selected = [str(e) for e in (data.pop("appliance_entities", []) or [])]
+        base = {k: v for k, v in data.items() if not k.startswith(
+            ("alias__", "kind__", "prog__", "wdev__"))}
+        items = []
+        for eid in selected:
+            items.append({
+                "entity_id": eid,
+                "aliases": str(data.get(f"alias__{eid}", "") or ""),
+                "kind": str(data.get(f"kind__{eid}", "generic") or "generic"),
+                "program": str(data.get(f"prog__{eid}", "") or ""),
+                "washer_device_id": str(data.get(f"wdev__{eid}", "") or ""),
+            })
+        base["appliance_index"] = json.dumps(items, ensure_ascii=False)
+        base["appliance_entities"] = selected
+        return await self._save(base)

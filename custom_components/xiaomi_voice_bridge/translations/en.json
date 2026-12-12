@@ -58,10 +58,11 @@
     "step": {
       "init": {
         "title": "Configure",
-        "description": "Pick a section. Voice playback is the core; AI assistant and washer are configured on demand.",
+        "description": "Pick a section. Voice playback is the core; AI assistant, washer and appliance control are configured on demand.",
         "menu_options": {
           "main": "Voice playback (Subsonic / speakers / keywords)",
           "llm": "AI assistant (LLM)",
+          "appliance": "Appliance control (passthrough / takeover)",
           "washer": "Washer (program control)",
           "add_module": "More features"
         }
@@ -112,16 +113,31 @@
           "llm_keyword_priority": "Which list wins when both match (default: whitelist)"
         }
       },
+      "appliance": {
+        "title": "Appliance control",
+        "description": "Off by default. Enable the master switch and check appliances to take effect. Passthrough = bridge stays quiet; takeover = bridge calls HA services directly (idempotent turn_on/off only). Aliases need 2+ chars, comma-separated. Pick the \"washer\" kind to configure its default program.",
+        "data": {
+          "appliance_enabled": "Enable appliance control (master switch, off by default)",
+          "appliance_mode": "Control mode",
+          "appliance_entities": "Appliances allowed to control (HA entities; only checked ones are operable)",
+          "delete_module": "Delete this feature (check and submit to disable and clear appliance config; cannot be undone)"
+        },
+        "data_description": {
+          "appliance_enabled": "When off, the bridge never touches appliances and registers no control service",
+          "appliance_mode": "Passthrough: hand off to Xiaoai/HA; takeover: bridge parses on/off and calls HA services",
+          "appliance_entities": "Pick from HA entities; only checked appliances are passed through or taken over"
+        }
+      },
       "washer": {
         "title": "Washer options",
         "data": {
           "washer_enabled": "Enable washer",
-          "delete_module": "Delete this feature (check and submit to disable the washer, clear its config and remove it from the menu; cannot be undone)"
+          "delete_module": "Delete this feature (check and submit to disable the washer and clear its config; cannot be undone)"
         }
       },
       "add_module": {
         "title": "More features",
-        "description": "Optional features you can add: washer. This only controls menu visibility; to delete, check \"Delete this feature\" at the bottom of the washer page.",
+        "description": "Addable: washer (legacy program control), appliance control (passthrough/takeover). This only controls menu visibility; to delete, check \"Delete this feature\" on the feature page.",
         "data": {
           "added_modules": "Optional modules to show"
         }

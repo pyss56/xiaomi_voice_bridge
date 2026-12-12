@@ -738,11 +738,31 @@ async def async_setup(hass):
             for k, ts in list(recent_cmds.items()):
                 if ts < cutoff:
                     recent_cmds.pop(k, None)
+
         # Stop always wins: clear any active queue and halt playback.
         stopped = await async_handle_stop_command(hass, command, speaker)
         if stopped:
             await playlist_player.stop_queue(hass, speaker or "")
             return
+
+        # 家电接管（1.8.0）：总开关打开 + takeover 模式 + 语音命中勾选实体且有
+        # 明确开/关动作 -> 音桥直接调用 HA 服务。幂等 turn_on/off，杜绝 toggle
+        # 双重执行。放在停止之后，保证播放控制仍是最高优先级；执行后 return，
+        # 不再走点歌/歌单逻辑。
+        try:
+            from . import appliance as appliance_mod
+            ap_cfg = _get_config(hass)
+            if (appliance_mod.enabled(ap_cfg)
+                    and appliance_mod.mode(ap_cfg) == appliance_mod.MODE_TAKEOVER):
+                hit = appliance_mod.match(command, ap_cfg)
+                if hit:
+                    result = await appliance_mod.control(hass, hit)
+                    _LOGGER.info("appliance takeover: %r -> %s", command, result)
+                    return
+        except Exception as err:  # noqa: BLE001 - 家电失败不该拖垮点歌监听
+            _LOGGER.error("appliance takeover failed for %r: %s", command, err)
+
+
         # Playlist / next / previous / shuffle / favorite / pause.
         try:
             await playlist_player.handle_command(hass, command, speaker)
@@ -778,6 +798,8 @@ async def async_setup(hass):
             from . import ai_music
             route = ai_music.classify_command(command, cfg)
             if route in ("control", "blacklist", "appliance", "chat"):
+                # appliance（家电接管）由 xiaomi_voice_command 事件监听器执行，
+                # play 服务这里只负责点歌，不能把它当成歌去搜索。
                 _LOGGER.debug("xiaomi_voice_bridge.play: skip %s command %r", route, command)
                 return
             # route == "song" falls through; route == "llm" is handled post-dedup.

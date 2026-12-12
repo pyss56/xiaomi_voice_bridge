@@ -223,6 +223,16 @@ def washer_devices(hass):
     return []
 
 
+def entry(hass):
+    """公开给 appliance 等模块读取那唯一条目的合并配置（data + options）。"""
+    return _entry(hass)
+
+
+def appliance_enabled(hass):
+    """家电控制总开关（1.8.0 起，默认关闭：不勾选就不碰家电）。"""
+    return bool(_entry(hass).get("appliance_enabled", False))
+
+
 def washer(hass):
     """洗衣机主设备（向后兼容）：返回第一台设备的 device_id 与默认程序。
 

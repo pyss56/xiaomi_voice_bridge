@@ -59,10 +59,11 @@
     "step": {
       "init": {
         "title": "配置",
-        "description": "选择要修改的部分。点歌与音箱是主体；AI 助手与洗衣机按需配置。",
+        "description": "选择要修改的部分。点歌与音箱是主体；AI 助手、洗衣机、家电控制按需配置。",
         "menu_options": {
           "main": "点歌与音箱（Subsonic / 音箱 / 关键词）",
           "llm": "AI 助手（LLM）",
+          "appliance": "家电控制（放行 / 接管）",
           "washer": "洗衣机（程序控制）",
           "add_module": "更多功能"
         }
@@ -114,18 +115,33 @@
           "llm_keyword_priority": "黑白名单同时命中时的优先级（默认白名单优先）"
         }
       },
+      "appliance": {
+        "title": "家电控制",
+        "description": "默认关闭。打开总开关并勾选家电后才生效。放行=音桥闭嘴交给小爱/HA；接管=音桥直接控制（仅 turn_on/off，幂等）。别名至少 2 个字，逗号可写多个。洗衣机选「洗衣机」类型后可配默认程序。",
+        "data": {
+          "appliance_enabled": "启用家电控制（总开关，默认关闭）",
+          "appliance_mode": "控制模式",
+          "appliance_entities": "允许控制的家电（HA 实体，勾选才能操作）",
+          "delete_module": "删除此功能（勾选并提交即停用并清空家电配置，不可撤销）"
+        },
+        "data_description": {
+          "appliance_enabled": "关闭后音桥完全不碰家电，也不注册控制服务",
+          "appliance_mode": "放行：交给小爱/HA 自动化，音桥闭嘴；接管：音桥解析开关动作并直接调用 HA 服务",
+          "appliance_entities": "从 HA 实体里选，只有勾选的家电才会被放行或接管"
+        }
+      },
       "washer": {
         "title": "洗衣机选项",
         "description": "设备从 midea 集成里自动发现，勾选要纳入的洗衣机；每台各自选一个默认程序（仅在语音只说「启动洗衣机」、没说具体程序时生效；说「标准洗」等具体程序不受影响）。选「跟随机器」则沿用面板上次设置。",
         "data": {
           "washer_enabled": "启用洗衣机",
           "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）",
-          "delete_module": "删除此功能（勾选并提交即停用洗衣机并清空其配置，同时从菜单移除，不可撤销）"
+          "delete_module": "删除此功能（勾选并提交即停用洗衣机并清空其配置，不可撤销）"
         }
       },
       "add_module": {
         "title": "更多功能",
-        "description": "可添加的可选功能：洗衣机。这里只控制菜单可见性，不改变功能开关；删除请到洗衣机配置页底部勾选「删除此功能」。",
+        "description": "可添加：洗衣机（旧版程序控制）、家电控制（放行/接管）。这里只控菜单显隐；删除请到对应功能页底部勾选「删除此功能」。",
         "data": {
           "added_modules": "要显示的可选模块"
         }

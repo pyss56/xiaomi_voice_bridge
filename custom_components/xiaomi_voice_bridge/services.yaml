@@ -56,6 +56,31 @@ washer_start:
           min: 0
           max: 9999999999999
           mode: box
+appliance_control:
+  name: 控制家电（音桥白名单）
+  description: 直接控制一个在「家电控制 → 允许控制的家电」里勾选的 HA 实体。只接受 turn_on / turn_off（幂等，不会像 toggle 那样双重执行）。总开关关闭或实体未勾选时拒绝执行。
+  fields:
+    entity_id:
+      name: 家电实体
+      description: 必须是 appliance_index 里勾选的实体，如 climate.living_room
+      required: true
+      selector:
+        entity:
+    action:
+      name: 动作
+      description: turn_on 或 turn_off
+      required: true
+      selector:
+        select:
+          options:
+            - turn_on
+            - turn_off
+    dry_run:
+      name: 仅试算（不执行）
+      description: 返回将要调用的服务，不真正控制设备
+      required: false
+      selector:
+        boolean:
 play:
   name: 语音点歌
   description: 从 Subsonic 曲库搜歌并在小爱音箱播放（歌词模式）。可传原始语音指令由插件按前端配置的关键词判断，也可直接传 keyword。

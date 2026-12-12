@@ -3,6 +3,35 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-12 — 1.8.0
+
+Generalize the washer-only module into appliance control, gated by a master switch and an entity allowlist.
+
+The washer was never a general feature: it existed because HA's midea integration only
+exposes power/start and cannot choose a program. It also had no notion of "which
+appliances may the bridge touch" — appliance words were simply in a blacklist that
+made the bridge go quiet. 1.8.0 adds a real appliance layer: a master switch
+(`appliance_enabled`, off by default), a per-appliance HA-entity allowlist, and a
+mode that decides passthrough vs takeover. The washer becomes one appliance kind
+with its program logic as "advanced settings" on that entity, reusing the existing
+`washing_data` provider. The camera/presence removal from 1.7.0 stays; their rightful
+home is the 3D/floor-plan module, which is noted in the README.
+
+- `appliance.py`: `appliance_control` service + alias matching. Only idempotent
+  `turn_on` / `turn_off` are supported (never `toggle`) because the bridge polls
+  utterances ~2s late and Xiaoai may already have acted — repeating an idempotent
+  command is harmless, repeating a toggle cancels it. The washer kind forwards to
+  `washer_start` for program selection.
+- Routing: `control → whitelist → appliance takeover → song → blacklist → appliance
+  passthrough → llm`. Takeover needs an explicit on/off action plus an alias hit, so
+  song titles like 《天气预报》 are never mistaken for appliance commands.
+- `config_flow`: new "家电控制" section (master switch / mode / HA-entity multiselect
+  / per-entity alias+kind+program) with in-page delete; `more features` can add both
+  washer (legacy) and appliance. Services and translations updated.
+- README documents the double-execution risk and recommends passthrough when HA
+  automations already control appliances.
+- Tests: `_test_appliance.py` (17 checks) + updated ai_music/module-removal suites.
+
 ## 2026-12-12 — 1.7.0
 
 Remove the camera and iKuai-presence modules; fold deletion into each function's own page.

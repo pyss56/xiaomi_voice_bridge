@@ -86,7 +86,12 @@ DEFAULT_CONFIG = {
     "llm_keyword_priority": "whitelist",  # whitelist | blacklist：两者同时命中时的裁决优先级
     # ---- 可选项开关（1.5.0 起：都在同一个条目里，不再一个模块一个条目）----
     # 键缺失视为「开」，兼容 1.5.0 之前的多条目配置（迁移时会把值写进来）。
-    "washer_enabled": True,         # 洗衣机：midealocal 程序控制（唯一可添加的可选模块）
+    "washer_enabled": True,         # 洗衣机：midealocal 程序控制（旧版保留）
+    # ---- 家电控制（1.8.0）：默认关闭，勾选实体 + 放行/接管 ----
+    "appliance_enabled": False,     # 总开关：不勾选就完全不碰家电
+    "appliance_mode": "passthrough",  # passthrough=放行闭嘴 | takeover=音桥接管
+    "appliance_entities": [],       # 允许控制的 HA 实体 id 列表
+    "appliance_index": "",          # 每实体别名/类型/程序的 JSON（config_flow 生成）
 }
 WWW_DIR = "/config/www/xiaomi"
 DEFAULT_AUDIO_ID = "1732418460076477549"
@@ -823,8 +828,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             schema=MEDIA_CONTROL_SCHEMA,
             supports_response=SupportsResponse.OPTIONAL,
         )
-    # 洗衣机程序控制由「洗衣机」条目（或本机 local_site.py）决定是否注册，
-    # 见 async_setup_entry / _apply_modules。
+    # 洗衣机程序控制 / 家电控制由条目开关决定是否注册，见 _apply_modules。
+    # appliance_enabled 关掉时 appliance_control 服务不注册，语音也不会接管。
     # Only now touch the persistent store (file I/O) — services are already visible.
     await _load_state(hass)
     # Start the lightweight conversation poller once per HA run.
@@ -888,9 +893,10 @@ def _strip_retired_config(hass, entry) -> None:
     if not stale:
         return
     cleaned = {k: v for k, v in options.items() if k not in _RETIRED_CONFIG_KEYS}
-    # added_modules 里旧的 camera / presence 也去掉，只留仍存在的 washer。
+    # added_modules 里旧的 camera / presence 也去掉，只留仍存在的 washer / appliance。
     if "added_modules" in cleaned:
-        kept = [m for m in str(cleaned["added_modules"]).split(",") if m.strip() == "washer"]
+        kept = [m for m in str(cleaned["added_modules"]).split(",")
+                if m.strip() in ("washer", "appliance")]
         cleaned["added_modules"] = ",".join(kept)
     hass.config_entries.async_update_entry(entry, options=cleaned)
     hass.data.setdefault(DOMAIN, {})["config"] = {**entry.data, **cleaned}
@@ -923,12 +929,27 @@ def _washer_ready(hass) -> bool:
     return bool(site_config.washer_enabled(hass))
 
 
+def _appliance_ready(hass) -> bool:
+    """家电控制启用：总开关打开 + 至少勾选了一个实体。"""
+    from . import site_config
+
+    if not site_config.appliance_enabled(hass):
+        return False
+    return bool((site_config.entry(hass).get("appliance_entities") or []))
+
+
 async def _apply_modules(hass, initial: bool = False) -> None:
-    """按当前配置补齐或撤回各可选项（幂等）。目前只有洗衣机一个可添加模块。"""
+    """按当前配置补齐或撤回各可选项（幂等）。"""
     if _washer_ready(hass):
         await _setup_washer_services(hass)
     else:
         _teardown_washer_service(hass)
+    # 家电控制：总开关 + 勾选实体都满足才注册服务。
+    if _appliance_ready(hass):
+        from . import appliance
+        await appliance.async_setup(hass)
+    else:
+        _teardown_appliance_service(hass)
 
 
 def _teardown_washer_service(hass) -> None:
@@ -938,12 +959,20 @@ def _teardown_washer_service(hass) -> None:
         hass.services.async_remove(DOMAIN, SERVICE_WASHER_START)
 
 
+def _teardown_appliance_service(hass) -> None:
+    from .appliance import SERVICE_APPLIANCE_CONTROL
+
+    if hass.services.has_service(DOMAIN, SERVICE_APPLIANCE_CONTROL):
+        hass.services.async_remove(DOMAIN, SERVICE_APPLIANCE_CONTROL)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     if hass.data.get(DOMAIN, {}).get("_config_entry_id") != entry.entry_id:
         # 旧的多条目之一：配置已并入主条目，卸载它不该撤掉主条目注册的服务。
         return True
     hass.data.get(DOMAIN, {}).pop("config", None)
     _teardown_washer_service(hass)
+    _teardown_appliance_service(hass)
     return True
 
 
