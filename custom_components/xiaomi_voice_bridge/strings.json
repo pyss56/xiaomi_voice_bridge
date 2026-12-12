@@ -48,38 +48,6 @@
           "llm_keyword_blacklist": "关键词黑名单（逗号分隔，命中则桥接闭嘴，交给 HA 自动化或小爱；优先于点歌之后判定）",
           "llm_keyword_priority": "黑白名单同时命中时的优先级（默认白名单优先）"
         }
-      },
-      "camera": {
-        "title": "Camera (optional)",
-        "description": "Add only if you run an NVR + go2rtc. Without this entry the intercom proxy, live stream and snapshot/clip services are not registered.",
-        "data": {
-          "nvr_api": "NVR base URL (e.g. http://192.168.1.10:9090)",
-          "nvr_user": "NVR username",
-          "nvr_password": "NVR password",
-          "cam_map": "Camera map (one per line: short_name=NVR camera id)",
-          "default_cam": "Default camera short name (empty = first)",
-          "go2rtc_rtsp": "go2rtc RTSP template ({cam} is replaced by the stream name)",
-          "stream_map": "Stream map (one per line: short_name=go2rtc stream)",
-          "ffmpeg_path": "ffmpeg path"
-        }
-      },
-      "washer": {
-        "title": "Washer (optional)",
-        "description": "Add only if you have a Midea midealocal (DB model) appliance. Without this entry the washer_start service is not registered.",
-        "data": {
-          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）"
-        }
-      },
-      "presence": {
-        "title": "iKuai presence (optional)",
-        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token follow the selected iKuai entry.",
-        "data": {
-          "ikuai_source": "数据源：跟随哪个爱快集成条目（空 = 自动取第一个）",
-          "ikuai_host": "iKuai base URL (e.g. https://192.168.1.1; empty = reuse ikuai_connect)",
-          "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
-          "home_window_min": "At-home window in minutes (default 10)",
-          "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
-        }
       }
     },
     "abort": {
@@ -91,15 +59,12 @@
     "step": {
       "init": {
         "title": "配置",
-        "description": "选择要改的部分。点歌与音箱是主体；其余可选项关掉后不注册任何服务与端点。",
+        "description": "选择要修改的部分。点歌与音箱是主体；AI 助手与洗衣机按需配置。",
         "menu_options": {
           "main": "点歌与音箱（Subsonic / 音箱 / 关键词）",
           "llm": "AI 助手（LLM）",
-          "camera": "摄像头（NVR 对讲 / 实时流 / 抓拍）",
           "washer": "洗衣机（程序控制）",
-          "presence": "爱快在场（路由器终端判定）",
-          "add_module": "添加功能（摄像头 / 洗衣机 / 爱快在场）",
-          "remove_module": "删除功能（清空对应配置）"
+          "add_module": "更多功能"
         }
       },
       "main": {
@@ -149,52 +114,20 @@
           "llm_keyword_priority": "黑白名单同时命中时的优先级（默认白名单优先）"
         }
       },
-      "camera": {
-        "title": "Camera options",
-        "data": {
-          "camera_enabled": "启用摄像头",
-          "nvr_api": "NVR base URL (e.g. http://192.168.1.10:9090)",
-          "nvr_user": "NVR username",
-          "nvr_password": "NVR password",
-          "cam_map": "Camera map (one per line: short_name=NVR camera id)",
-          "default_cam": "Default camera short name (empty = first)",
-          "go2rtc_rtsp": "go2rtc RTSP template ({cam} is replaced by the stream name)",
-          "stream_map": "Stream map (one per line: short_name=go2rtc stream)",
-          "ffmpeg_path": "ffmpeg path"
-        }
-      },
       "washer": {
         "title": "Washer options",
         "description": "设备从 midea 集成自动发现，勾选要纳入的洗衣机；每台各自选一个默认程序（仅在语音只说「启动洗衣机」、没说具体程序时生效；说「标准洗」等具体程序不受影响）。选「跟随机器」则沿用面板上次设置。",
         "data": {
           "washer_enabled": "启用洗衣机",
-          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）"
-        }
-      },
-      "presence": {
-        "title": "iKuai presence options",
-        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token follow the selected iKuai entry.",
-        "data": {
-          "presence_enabled": "启用爱快在场",
-          "ikuai_source": "数据源：跟随哪个爱快集成条目（空 = 自动取第一个）",
-          "ikuai_host": "iKuai base URL (e.g. https://192.168.1.1; empty = reuse ikuai_connect)",
-          "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
-          "home_window_min": "At-home window in minutes (default 10)",
-          "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
+          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）",
+          "delete_module": "删除此功能（勾选并提交即停用洗衣机并清空其配置，同时从菜单移除，不可撤销）"
         }
       },
       "add_module": {
-        "title": "添加功能",
-        "description": "勾选要在配置菜单中显示的可选模块。这里只控制菜单可见性，不改变功能开关本身；已添加的模块随时可以回来取消勾选。",
+        "title": "更多功能",
+        "description": "可添加的可选功能：洗衣机。这里只控制菜单可见性，不改变功能开关；删除请到洗衣机配置页底部勾选「删除此功能」。",
         "data": {
           "added_modules": "要显示的可选模块"
-        }
-      },
-      "remove_module": {
-        "title": "删除功能",
-        "description": "勾选要删除的模块。删除会把它从配置菜单移除、关闭其功能开关，并清空它的全部配置项（地址/令牌/设备清单/映射）。此操作不可撤销。",
-        "data": {
-          "removed_modules": "要删除的模块（勾选即停用并清空其配置）"
         }
       }
     }

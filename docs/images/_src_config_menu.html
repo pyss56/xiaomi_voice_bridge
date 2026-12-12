@@ -32,7 +32,6 @@
   .tag {
     font-size:10px; padding:2px 8px; border-radius:10px; background:#f1f8e9; color:#558b2f;
   }
-  .tag.warn { background:#fff3e0; color:#ef6c00; }
   .dialog-head {
     display:flex; align-items:center; justify-content:space-between;
     padding:18px 22px; border-bottom:1px solid #eceff1;
@@ -53,6 +52,11 @@
   }
   .btn.ghost { color:#1976d2; background:#fff; border:1px solid #1976d2; }
   .btn.primary { color:#fff; background:#1976d2; }
+  .danger-bar {
+    display:flex; align-items:center; gap:12px; margin:8px 22px 0;
+    padding:12px 14px; background:#fff5f5; border:1px solid #ffcdd2;
+    border-radius:8px; font-size:12px; color:#b71c1c;
+  }
   .note {
     font-size:11px; color:#9e9e9e; text-align:center; margin-top:14px;
   }
@@ -64,33 +68,29 @@
     <div class="card">
       <div class="card-head">
         <h2>Xiaomi Voice Bridge · 配置</h2>
-        <p>一个条目装下所有配置。可选模块需先「添加功能」才在此显示。</p>
+        <p>一个条目装下所有配置。洗衣机需先「更多功能」添加才在此显示；删除在洗衣机页内完成。</p>
       </div>
       <div class="menu-item"><div class="ico">♪</div><div class="txt">语音点歌<div class="sub">Subsonic · 音箱 · 关键词（必需）</div></div><div class="arrow">›</div></div>
       <div class="menu-item"><div class="ico">✦</div><div class="txt">AI 助手<div class="sub">LLM · 关键词黑白名单 · 自称</div></div><div class="arrow">›</div></div>
-      <div class="menu-item"><div class="ico">▣</div><div class="txt">摄像头 <span class="tag">已添加</span><div class="sub">对讲 / 实时流 / 抓拍</div></div><div class="arrow">›</div></div>
       <div class="menu-item"><div class="ico">◫</div><div class="txt">洗衣机 <span class="tag">已添加</span><div class="sub">程序控制</div></div><div class="arrow">›</div></div>
-      <div class="menu-item"><div class="ico">⌂</div><div class="txt">爱快在场<div class="sub">路由器终端判定（未添加）</div></div><div class="arrow">›</div></div>
-      <div class="menu-item"><div class="ico">＋</div><div class="txt">添加功能<div class="sub">让可选模块出现在菜单</div></div><div class="arrow">›</div></div>
-      <div class="menu-item"><div class="ico">－</div><div class="txt">删除功能<div class="sub">停用 + 清空对应配置</div></div><div class="arrow">›</div></div>
+      <div class="menu-item"><div class="ico">＋</div><div class="txt">更多功能<div class="sub">让可选功能出现在菜单</div></div><div class="arrow">›</div></div>
     </div>
-    <div class="note">↑ 摄像头 / 洗衣机显示「已添加」，故菜单出现「删除功能」入口</div>
+    <div class="note">↑ 菜单不再罗列功能明细，也没有独立的「删除功能」入口</div>
   </div>
 
   <div class="col">
     <div class="card">
-      <div class="dialog-head"><h3>添加功能</h3><span class="x">×</span></div>
-      <div class="desc">勾选要在配置菜单中显示的可选模块。这里只控制菜单可见性，不改变功能开关本身；已添加的模块随时可以回来取消勾选。</div>
-      <div class="opt"><span class="box on">✓</span>摄像头（NVR 对讲 / 实时流 / 抓拍）</div>
+      <div class="dialog-head"><h3>更多功能</h3><span class="x">×</span></div>
+      <div class="desc">可添加的可选功能：洗衣机。这里只控制菜单可见性，不改变功能开关；删除请到洗衣机配置页底部勾选「删除此功能」。</div>
       <div class="opt"><span class="box on">✓</span>洗衣机（程序控制）</div>
-      <div class="opt"><span class="box off"></span>爱快在场（路由器终端判定）</div>
       <div class="btn-row"><span class="btn ghost">取消</span><span class="btn primary">提交</span></div>
     </div>
     <div class="card">
-      <div class="dialog-head"><h3>删除功能</h3><span class="x">×</span></div>
-      <div class="desc">勾选要删除的模块。删除会把它从配置菜单移除、关闭其功能开关，并清空它的全部配置项（地址 / 令牌 / 设备清单 / 映射）。<b>此操作不可撤销。</b></div>
-      <div class="opt"><span class="box off"></span>摄像头（NVR 对讲 / 实时流 / 抓拍）</div>
-      <div class="opt"><span class="box off"></span>洗衣机（程序控制）</div>
+      <div class="dialog-head"><h3>洗衣机</h3><span class="x">×</span></div>
+      <div class="desc">设备从 midea 集成自动发现。勾选要纳入的洗衣机，每台选一个默认程序。</div>
+      <div class="opt"><span class="box on">✓</span>启用洗衣机</div>
+      <div class="opt"><span class="box on">✓</span>洗衣机 · 主卧（默认程序：标准洗）</div>
+      <div class="danger-bar"><span class="box off"></span><b>删除此功能</b> — 停用并清空配置，从菜单移除（不可撤销）</div>
       <div class="btn-row"><span class="btn ghost">取消</span><span class="btn primary">提交</span></div>
     </div>
   </div>

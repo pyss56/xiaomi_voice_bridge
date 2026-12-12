@@ -48,38 +48,6 @@
           "llm_keyword_blacklist": "关键词黑名单（逗号分隔，命中则桥接闭嘴，交给 HA 自动化或小爱）",
           "llm_keyword_priority": "黑白名单同时命中时的优先级（默认白名单优先）"
         }
-      },
-      "camera": {
-        "title": "摄像头（可选）",
-        "description": "只有家里有 NVR + go2rtc 才需要添加。不添加这个条目时，摄像头对讲、实时流、抓拍切片都不会注册。",
-        "data": {
-          "nvr_api": "NVR 地址（如 http://192.168.1.10:9090）",
-          "nvr_user": "NVR 用户名",
-          "nvr_password": "NVR 密码",
-          "cam_map": "摄像头映射（每行 短名=NVR 摄像头 ID）",
-          "default_cam": "默认摄像头短名（留空取第一个）",
-          "go2rtc_rtsp": "go2rtc RTSP 模板（{cam} 会替换成流名）",
-          "stream_map": "流映射（每行 短名=go2rtc 流名）",
-          "ffmpeg_path": "ffmpeg 路径"
-        }
-      },
-      "washer": {
-        "title": "洗衣机（可选）",
-        "description": "只有接了美的 midealocal（DB 机型）才需要添加。不添加这个条目时，washer_start 服务不会注册。",
-        "data": {
-          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）"
-        }
-      },
-      "presence": {
-        "title": "爱快在场（iKuai）",
-        "description": "只在有爱快（iKuai）路由器时添加：本项只读爱快的终端在线快照与上下线记录（/api/v4.0/monitoring/clients-online、/api/v4.0/log/terminal-presence），没有替代数据源。不加这个条目，在场服务、HTTP 端点与轮询都不注册。地址/令牌留空即跟随所选爱快条目（默认复用 ikuai_connect 集成），不必重复填写。",
-        "data": {
-          "ikuai_source": "数据源：跟随哪个爱快集成条目（空 = 自动取第一个）",
-          "ikuai_host": "爱快地址（如 https://192.168.1.1，留空复用 ikuai_connect）",
-          "ikuai_token": "爱快 API 令牌（留空复用 ikuai_connect）",
-          "home_window_min": "人在家判定窗口（分钟，默认 10）",
-          "members": "成员与设备绑定（一行一人）：person 或自定义名 = mac=..; term=备注名; model=机型\n左边写 person.zhangsan 的 zhangsan 会自动绑定该 person 并沿用其名字；没有对应 person 实体的（如 奶奶）就写名字，左边即显示名。\n例：zhangsan = mac=aa:bb:cc:00:11:22; model=某品牌手机\n　　奶奶 = mac=aa:bb:cc:00:11:44"
-        }
       }
     },
     "abort": {
@@ -91,15 +59,12 @@
     "step": {
       "init": {
         "title": "配置",
-        "description": "选择要改的部分。点歌与音箱是主体；其余可选项关掉后不注册任何服务与端点。",
+        "description": "选择要修改的部分。点歌与音箱是主体；AI 助手与洗衣机按需配置。",
         "menu_options": {
           "main": "点歌与音箱（Subsonic / 音箱 / 关键词）",
           "llm": "AI 助手（LLM）",
-          "camera": "摄像头（NVR 对讲 / 实时流 / 抓拍）",
           "washer": "洗衣机（程序控制）",
-          "presence": "爱快在场（路由器终端判定）",
-          "add_module": "添加功能（摄像头 / 洗衣机 / 爱快在场）",
-          "remove_module": "删除功能（清空对应配置）"
+          "add_module": "更多功能"
         }
       },
       "main": {
@@ -149,52 +114,20 @@
           "llm_keyword_priority": "黑白名单同时命中时的优先级（默认白名单优先）"
         }
       },
-      "camera": {
-        "title": "摄像头选项",
-        "data": {
-          "camera_enabled": "启用摄像头",
-          "nvr_api": "NVR 地址（如 http://192.168.1.10:9090）",
-          "nvr_user": "NVR 用户名",
-          "nvr_password": "NVR 密码",
-          "cam_map": "摄像头映射（每行 短名=NVR 摄像头 ID）",
-          "default_cam": "默认摄像头短名（留空取第一个）",
-          "go2rtc_rtsp": "go2rtc RTSP 模板（{cam} 会替换成流名）",
-          "stream_map": "流映射（每行 短名=go2rtc 流名）",
-          "ffmpeg_path": "ffmpeg 路径"
-        }
-      },
       "washer": {
         "title": "洗衣机选项",
         "description": "设备从 midea 集成里自动发现，勾选要纳入的洗衣机；每台各自选一个默认程序（仅在语音只说「启动洗衣机」、没说具体程序时生效；说「标准洗」等具体程序不受影响）。选「跟随机器」则沿用面板上次设置。",
         "data": {
           "washer_enabled": "启用洗衣机",
-          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）"
-        }
-      },
-      "presence": {
-        "title": "爱快在场选项",
-        "description": "只在有爱快（iKuai）路由器时添加：本项只读爱快的终端在线快照与上下线记录（/api/v4.0/monitoring/clients-online、/api/v4.0/log/terminal-presence），没有替代数据源。不加这个条目，在场服务、HTTP 端点与轮询都不注册。地址/令牌留空即跟随所选爱快条目（默认复用 ikuai_connect 集成），不必重复填写。",
-        "data": {
-          "presence_enabled": "启用爱快在场",
-          "ikuai_source": "数据源：跟随哪个爱快集成条目（空 = 自动取第一个）",
-          "ikuai_host": "爱快地址（如 https://192.168.1.1，留空复用 ikuai_connect）",
-          "ikuai_token": "爱快 API 令牌（留空复用 ikuai_connect）",
-          "home_window_min": "人在家判定窗口（分钟，默认 10）",
-          "members": "成员与设备绑定（一行一人）：person 或自定义名 = mac=..; term=备注名; model=机型\n左边写 person.zhangsan 的 zhangsan 会自动绑定该 person 并沿用其名字；没有对应 person 实体的（如 奶奶）就写名字，左边即显示名。\n例：zhangsan = mac=aa:bb:cc:00:11:22; model=某品牌手机\n　　奶奶 = mac=aa:bb:cc:00:11:44"
+          "washer_devices": "洗衣机设备（可多选，自动列出 midea 里的 DB 机型）",
+          "delete_module": "删除此功能（勾选并提交即停用洗衣机并清空其配置，同时从菜单移除，不可撤销）"
         }
       },
       "add_module": {
-        "title": "添加功能",
-        "description": "勾选要在配置菜单中显示的可选模块。这里只控制菜单可见性，不改变功能开关本身；已添加的模块随时可以回来取消勾选。",
+        "title": "更多功能",
+        "description": "可添加的可选功能：洗衣机。这里只控制菜单可见性，不改变功能开关；删除请到洗衣机配置页底部勾选「删除此功能」。",
         "data": {
           "added_modules": "要显示的可选模块"
-        }
-      },
-      "remove_module": {
-        "title": "删除功能",
-        "description": "勾选要删除的模块。删除会把它从配置菜单移除、关闭其功能开关，并清空它的全部配置项（地址/令牌/设备清单/映射）。此操作不可撤销。",
-        "data": {
-          "removed_modules": "要删除的模块（勾选即停用并清空其配置）"
         }
       }
     }

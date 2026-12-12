@@ -185,28 +185,6 @@ def _entry_kind(entry):
     return (entry.data or {}).get("_entry_kind", "main")
 
 
-def _camera_schema(current):
-    """Schema for the optional '摄像头' entry (NVR + go2rtc)."""
-    cur = current or {}
-    return vol.Schema({
-        vol.Optional("camera_enabled", default=bool(cur.get("camera_enabled", True))): bool,
-        vol.Optional("nvr_api", default=cur.get("nvr_api", "http://127.0.0.1:9090")): str,
-        vol.Optional("nvr_user", default=cur.get("nvr_user", "")): str,
-        vol.Optional("nvr_password", default=cur.get("nvr_password", "")): selector.selector(
-            {"text": {"type": "password"}}
-        ),
-        vol.Optional("cam_map", default=cur.get("cam_map", "")): selector.selector(
-            {"text": {"multiline": True}}
-        ),
-        vol.Optional("default_cam", default=cur.get("default_cam", "")): str,
-        vol.Optional("go2rtc_rtsp", default=cur.get("go2rtc_rtsp", "rtsp://127.0.0.1:8554/{cam}")): str,
-        vol.Optional("stream_map", default=cur.get("stream_map", "")): selector.selector(
-            {"text": {"multiline": True}}
-        ),
-        vol.Optional("ffmpeg_path", default=cur.get("ffmpeg_path", "/usr/bin/ffmpeg")): str,
-    })
-
-
 def _washer_device_options(hass):
     """「洗衣机设备」下拉：从 midea 集成动态枚举 DB 机型，多选。
 
@@ -284,51 +262,9 @@ def _washer_schema(hass, current):
         schema[vol.Optional(key, default=cur_prog)] = selector.SelectSelector(
             selector.SelectSelectorConfig(options=program_opts, mode="dropdown")
         )
+    # 页内删除：勾选并提交即停用 + 清空该模块配置，并把菜单项一并移除。
+    schema[vol.Optional(DELETE_FIELD, default=False)] = bool
     return vol.Schema(schema)
-
-
-def _presence_schema(current, hass):
-    """Schema for the optional '爱快在场' entry."""
-    cur = current or {}
-    try:
-        minutes = float(cur.get("home_window_min") or 10)
-    except (TypeError, ValueError):
-        minutes = 10.0
-    return vol.Schema({
-        vol.Optional("presence_enabled", default=bool(cur.get("presence_enabled", True))): bool,
-        **_source_field(hass, "ikuai_connect", "ikuai_source", cur),
-        vol.Optional("ikuai_host", default=str(cur.get("ikuai_host") or "")): str,
-        vol.Optional("ikuai_token", default=str(cur.get("ikuai_token") or "")): selector.selector(
-            {"text": {"type": "password"}}
-        ),
-        vol.Optional("home_window_min", default=minutes):
-            vol.All(vol.Coerce(float), vol.Range(min=1, max=120)),
-        vol.Optional("members", default=str(cur.get("members") or "")): selector.selector(
-            {"text": {"multiline": True}}
-        ),
-    })
-
-
-def _camera_defaults(hass):
-    """新建「摄像头」条目时，用本机 local_site.py 的值预填（存在时才填）。"""
-    try:
-        from . import site_config
-
-        talk = site_config.cam_talk(hass) or {}
-        live = site_config.cam_live(hass) or {}
-    except Exception:  # noqa: BLE001 - 预填失败就用空表单
-        return {}
-    auth = tuple(talk.get("nvr_auth") or ())
-    return {
-        "nvr_api": talk.get("nvr_api") or "http://127.0.0.1:9090",
-        "nvr_user": auth[0] if len(auth) >= 2 else "",
-        "nvr_password": auth[1] if len(auth) >= 2 else "",
-        "cam_map": site_config.dump_map(talk.get("cam_ids")),
-        "default_cam": talk.get("default_cam") or "",
-        "go2rtc_rtsp": live.get("rtsp") or "rtsp://127.0.0.1:8554/{cam}",
-        "stream_map": site_config.dump_map(live.get("streams")),
-        "ffmpeg_path": live.get("ffmpeg") or "/usr/bin/ffmpeg",
-    }
 
 
 def _washer_defaults(hass):
@@ -343,33 +279,6 @@ def _washer_defaults(hass):
         "device_id": str(site.get("device_id") or ""),
         "program_entity": site.get("program_entity") or "",
     }
-
-
-def _presence_defaults(hass):
-    """新建「爱快在场」条目时的预填值。
-
-    装了 ``ikuai_connect`` 就默认跟随它（地址/令牌不再复制一份），
-    没装才用本机 ``local_site.PRESENCE`` 里的地址与令牌兜底。
-    """
-    out = {
-        "ikuai_source": "",
-        "ikuai_host": "",
-        "ikuai_token": "",
-        "home_window_min": 10.0,
-        "members": "",
-    }
-    try:
-        from . import site_config
-
-        site = site_config.presence(hass) or {}
-        out["members"] = site_config.dump_members(site.get("members"))
-        out["home_window_min"] = round(float(site.get("home_window") or 600) / 60, 1)
-        if not site_config.source_entries(hass, "ikuai_connect"):
-            out["ikuai_host"] = site.get("host") or ""
-            out["ikuai_token"] = site.get("token") or ""
-    except Exception:  # noqa: BLE001 - 预填失败就用空表单
-        pass
-    return out
 
 
 def _schema(hass, current, playlist_options=None):
@@ -452,35 +361,25 @@ def _schema(hass, current, playlist_options=None):
 
 # 选项分节：一个条目装下所有可选项，不再一个模块一个条目。
 # 顺序即菜单顺序；键同时用于 options.step.<step> 的文案。
-SECTION_STEPS = ("main", "llm", "camera", "washer", "presence")
-# 这三个不是通用功能：默认不在菜单里露面，用户通过「添加功能」勾选后才显示。
-# 只控制菜单可见性，不改变 *_enabled 的功能开关（服务/端点照常按开关注册）。
-ADDABLE_MODULES = ("camera", "washer", "presence")
+SECTION_STEPS = ("main", "llm", "washer")
+# 1.7.0 起摄像头与爱快在场已从音桥移除，洗衣机是唯一「更多功能」里可选的功能。
+# 「更多功能」只控制菜单可见性，不改变 *_enabled 的功能开关。
+ADDABLE_MODULES = ("washer",)
 MODULE_LABELS = {
-    "camera": "摄像头（NVR 对讲 / 实时流 / 抓拍）",
     "washer": "洗衣机（程序控制）",
-    "presence": "爱快在场（路由器终端判定）",
 }
 # 删除模块时从 options 里清掉的键。清空后该模块回到「从未添加」的初始态：
 # 运行时由 DEFAULT_CONFIG / site_config / local_site.py 的兜底值接管。
 MODULE_CONFIG_KEYS = {
-    "camera": (
-        "camera_enabled", "nvr_api", "nvr_user", "nvr_password", "cam_map",
-        "default_cam", "go2rtc_rtsp", "stream_map", "ffmpeg_path",
-    ),
     "washer": ("washer_enabled", "washer_devices"),
-    "presence": (
-        "presence_enabled", "ikuai_source", "ikuai_host", "ikuai_token",
-        "home_window_min", "members",
-    ),
 }
 # 删除时必须把开关显式写成 False：site_config._switched_on 把「键不存在」
 # 当作开启（兼容 1.5.0 前的配置），只 pop 掉开关会让功能在菜单消失后继续跑。
 MODULE_SWITCH_KEYS = {
-    "camera": "camera_enabled",
     "washer": "washer_enabled",
-    "presence": "presence_enabled",
 }
+# 每个可选功能页底部的「删除此功能」勾选框字段名（删除 = 停用 + 清空配置）。
+DELETE_FIELD = "delete_module"
 
 
 def _added_modules(stored):
@@ -535,19 +434,17 @@ class XiaomiVoiceBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
-    """Options = a menu of sections: 点歌 / LLM / 摄像头 / 洗衣机 / 爱快在场。"""
+    """Options = a menu of sections: 点歌 / AI 助手 / 洗衣机 / 更多功能。"""
 
     async def async_step_init(self, user_input=None):
-        # 主配置 + AI 助手始终可见；可选模块只在用户「添加」后出现。
-        # 「删除功能」只在至少添加过一个模块后才有意义，平时不占菜单。
+        # 主配置 + AI 助手始终可见；可选模块只在用户从「更多功能」加入后出现。
+        # 删除不再单独占一个菜单项——它就在每个可选功能自己的配置页里。
         added = _added_modules(self._stored())
         steps = ["main", "llm"] + added + ["add_module"]
-        if added:
-            steps.append("remove_module")
         return self.async_show_menu(step_id="init", menu_options=steps)
 
     async def async_step_add_module(self, user_input=None):
-        """Add optional modules to the options menu (visibility only)."""
+        """更多功能：把可选模块加入配置菜单（只控制可见性）。"""
         if user_input is None:
             current = _added_modules(self._stored())
             opts = [
@@ -565,27 +462,6 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
         # 只更新 visible 列表；功能开关与其它节的配置一律不动。
         chosen = [m for m in ADDABLE_MODULES if m in (user_input.get("added_modules") or [])]
         data = {**self.config_entry.options, "added_modules": ",".join(chosen)}
-        return self.async_create_entry(title="", data=data)
-
-    async def async_step_remove_module(self, user_input=None):
-        """Remove optional modules from the menu and clear their config."""
-        added = _added_modules(self._stored())
-        if user_input is None:
-            opts = [selector.SelectOptionDict(value=m, label=MODULE_LABELS[m]) for m in added]
-            return self.async_show_form(
-                step_id="remove_module",
-                data_schema=vol.Schema({
-                    vol.Optional("removed_modules", default=[]): selector.SelectSelector(
-                        selector.SelectSelectorConfig(options=opts, multiple=True, mode="list")
-                    ),
-                }),
-            )
-        removed = [m for m in ADDABLE_MODULES if m in (user_input.get("removed_modules") or [])]
-        data = dict(self.config_entry.options)
-        for module in removed:
-            data = _clear_module_config(data, module)
-        # 从可见列表摘掉被删的模块；从没添加的选项不会被列出来，自然也不会被删。
-        data["added_modules"] = ",".join(m for m in added if m not in removed)
         return self.async_create_entry(title="", data=data)
 
     def _stored(self):
@@ -609,21 +485,19 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
             )
         return await self._save(user_input)
 
-    async def async_step_camera(self, user_input=None):
-        if user_input is None:
-            # 预填运行时实际生效的值（含 local_site.py 的兜底），不是只看条目。
-            current = {**_camera_defaults(self.hass), **self._stored()}
-            return self.async_show_form(step_id="camera", data_schema=_camera_schema(current))
-        return await self._save(user_input)
-
     async def async_step_washer(self, user_input=None):
         if user_input is None:
             return self.async_show_form(
                 step_id="washer", data_schema=_washer_schema(self.hass, self._stored())
             )
+        data = dict(user_input)
+        # 页内删除：勾选后停用 + 清空该模块，并从菜单里移除；其余字段不保存。
+        if data.pop(DELETE_FIELD, False):
+            out = _clear_module_config(self.config_entry.options, "washer")
+            out["added_modules"] = ",".join(m for m in _added_modules(self._stored()) if m != "washer")
+            return self.async_create_entry(title="", data=out)
         # 把「设备多选 + 每台程序下拉」的提交打包成一个 washer_devices JSON，
         # 并清掉散落的 program__* 字段，避免 options 越存越乱。
-        data = dict(user_input)
         selected = list(data.pop("washer_devices", []) or [])
         devices = []
         for did in selected:
@@ -637,9 +511,3 @@ class XiaomiVoiceBridgeOptionsFlow(config_entries.OptionsFlow):
                 data.pop(key, None)
         data["washer_devices"] = json.dumps(devices, ensure_ascii=False)
         return await self._save(data)
-
-    async def async_step_presence(self, user_input=None):
-        if user_input is None:
-            current = {**_presence_defaults(self.hass), **self._stored()}
-            return self.async_show_form(step_id="presence", data_schema=_presence_schema(current, self.hass))
-        return await self._save(user_input)

@@ -47,39 +47,6 @@
           "llm_keyword_blacklist": "Keyword blacklist (comma-separated; a match keeps the bridge quiet and leaves it to HA/Xiaoai)",
           "llm_keyword_priority": "Which list wins when both match (default: whitelist)"
         }
-      },
-      "camera": {
-        "title": "Camera (optional)",
-        "description": "Add only if you run an NVR + go2rtc. Without this entry the intercom proxy, live stream and snapshot/clip services are not registered.",
-        "data": {
-          "nvr_api": "NVR base URL (e.g. http://192.168.1.10:9090)",
-          "nvr_user": "NVR username",
-          "nvr_password": "NVR password",
-          "cam_map": "Camera map (one per line: short_name=NVR camera id)",
-          "default_cam": "Default camera short name (empty = first)",
-          "go2rtc_rtsp": "go2rtc RTSP template ({cam} is replaced by the stream name)",
-          "stream_map": "Stream map (one per line: short_name=go2rtc stream)",
-          "ffmpeg_path": "ffmpeg path"
-        }
-      },
-      "washer": {
-        "title": "Washer (optional)",
-        "description": "Add only if you have a Midea midealocal (DB model) appliance. Without this entry the washer_start service is not registered.",
-        "data": {
-          "device_id": "midealocal device id (empty = first DB model found)",
-          "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
-        }
-      },
-      "presence": {
-        "title": "iKuai presence (optional)",
-        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token follow the selected iKuai entry (default: the ikuai_connect integration).",
-        "data": {
-          "ikuai_source": "Data source: which iKuai integration entry to borrow host/token from (empty = first one)",
-          "ikuai_host": "iKuai base URL (e.g. https://192.168.1.1; empty = reuse ikuai_connect)",
-          "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
-          "home_window_min": "At-home window in minutes (default 10)",
-          "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
-        }
       }
     },
     "abort": {
@@ -91,15 +58,12 @@
     "step": {
       "init": {
         "title": "Configure",
-        "description": "Pick a section. Voice playback is the core; disabled modules register no services or endpoints.",
+        "description": "Pick a section. Voice playback is the core; AI assistant and washer are configured on demand.",
         "menu_options": {
           "main": "Voice playback (Subsonic / speakers / keywords)",
           "llm": "AI assistant (LLM)",
-          "camera": "Camera (NVR talk / live stream / snapshots)",
           "washer": "Washer (program control)",
-          "presence": "iKuai presence (router-based)",
-          "add_module": "Add features (camera / washer / iKuai presence)",
-          "remove_module": "Remove features (clears their config)"
+          "add_module": "More features"
         }
       },
       "main": {
@@ -148,52 +112,18 @@
           "llm_keyword_priority": "Which list wins when both match (default: whitelist)"
         }
       },
-      "camera": {
-        "title": "Camera options",
-        "data": {
-          "camera_enabled": "Enable camera",
-          "nvr_api": "NVR base URL (e.g. http://192.168.1.10:9090)",
-          "nvr_user": "NVR username",
-          "nvr_password": "NVR password",
-          "cam_map": "Camera map (one per line: short_name=NVR camera id)",
-          "default_cam": "Default camera short name (empty = first)",
-          "go2rtc_rtsp": "go2rtc RTSP template ({cam} is replaced by the stream name)",
-          "stream_map": "Stream map (one per line: short_name=go2rtc stream)",
-          "ffmpeg_path": "ffmpeg path"
-        }
-      },
       "washer": {
         "title": "Washer options",
         "data": {
           "washer_enabled": "Enable washer",
-          "device_id": "midealocal device id (empty = first DB model found)",
-          "program_entity": "Default-program helper (e.g. input_select.washer_default_program, optional)"
-        }
-      },
-      "presence": {
-        "title": "iKuai presence options",
-        "description": "Add only if you run an iKuai router: this reads the router's terminal snapshot and online/offline log (/api/v4.0/monitoring/clients-online, /api/v4.0/log/terminal-presence); there is no alternative data source. Without this entry the presence services, HTTP endpoint and poller are not registered. Empty host/token follow the selected iKuai entry (default: the ikuai_connect integration).",
-        "data": {
-          "presence_enabled": "Enable iKuai presence",
-          "ikuai_source": "Data source: which iKuai integration entry to borrow host/token from (empty = first one)",
-          "ikuai_host": "iKuai base URL (e.g. https://192.168.1.1; empty = reuse ikuai_connect)",
-          "ikuai_token": "iKuai API token (empty = reuse ikuai_connect)",
-          "home_window_min": "At-home window in minutes (default 10)",
-          "members": "Member ↔ device binding, one per line: person_or_name = mac=..; term=comment; model=model\nUse the person object id (zhangsan for person.zhangsan) to bind and inherit its name; otherwise the left side is just the display name.\ne.g. zhangsan = mac=aa:bb:cc:00:11:22; model=Honor 100"
+          "delete_module": "Delete this feature (check and submit to disable the washer, clear its config and remove it from the menu; cannot be undone)"
         }
       },
       "add_module": {
-        "title": "Add features",
-        "description": "Choose which optional modules appear in the options menu. This only controls menu visibility; it does not change the feature switches. Come back here any time to uncheck a module.",
+        "title": "More features",
+        "description": "Optional features you can add: washer. This only controls menu visibility; to delete, check \"Delete this feature\" at the bottom of the washer page.",
         "data": {
           "added_modules": "Optional modules to show"
-        }
-      },
-      "remove_module": {
-        "title": "Remove features",
-        "description": "Choose modules to remove. Removing hides the module from the menu, turns its feature switch OFF, and clears ALL its config (address / token / device list / mappings). This cannot be undone.",
-        "data": {
-          "removed_modules": "Modules to remove (checking one disables and clears its config)"
         }
       }
     }

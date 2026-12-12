@@ -3,6 +3,38 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-12 — 1.7.0
+
+Remove the camera and iKuai-presence modules; fold deletion into each function's own page.
+
+These two modules never took part in voice routing — `ai_music.py` and
+`music_player.py` had no references to them. They only registered standalone
+HA services / HTTP endpoints (NVR talk, live stream, snapshots/clips, router
+terminal presence, `device_tracker`), which duplicated what Frigate/go2rtc +
+HA camera and HA's own device_tracker/router integrations already do. Keeping
+them here only bloated the options menu, dependency surface and docs. Washer
+stays: it has a real voice-control scenario ("启动洗衣机 / 标准洗") and is the
+only addable module now.
+
+Changes:
+
+- Deleted `cam_intercom.py`, `cam_live.py`, `presence.py`, `device_tracker.py`
+  and all their service/endpoint/poller registration in `__init__.py` /
+  `site_config.py`; `services.yaml`, translations and README cleaned to match.
+- Options menu: "添加功能" -> "更多功能", and the label no longer spells out
+  the module list. The standalone "删除功能" step is gone.
+- Washer's config page now has a "删除此功能" checkbox at the bottom. Checking
+  and submitting disables the module, clears its config (`program__*` included),
+  and removes it from `added_modules` — same "stop + wipe" semantics as 1.6.2,
+  now in-place instead of a separate menu step.
+- On setup, stale `camera_*` / `presence_*` / `nvr_*` / `ikuai_*` keys (including
+  the old NVR password and iKuai token) are stripped from options once, so
+  upgrading installs do not keep dead sensitive data.
+- Screenshot regenerated from a sanitized mock (no real addresses/credentials).
+
+This is a breaking change (removed features), so the version bumps the minor
+number to 1.7.0 rather than a patch.
+
 ## 2026-12-12 — 1.6.2
 
 Add a matching "删除功能" step: removing an optional module hides it from the

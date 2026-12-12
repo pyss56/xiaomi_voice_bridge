@@ -9,7 +9,6 @@ import base64
 import hashlib
 import json
 import logging
-import os
 import re
 import secrets
 import time
@@ -23,18 +22,6 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
-
-# 可选模块：摄像头 / 在场判定。两者都随集成发布，但对手工裁掉或升级不完整的
-# 部署保持容错——导入失败时相关服务、端点、轮询自动跳过，其余功能不受影响。
-# 在场判定只对接爱快（iKuai），是否启用由「爱快在场」条目决定。
-try:  # pragma: no cover - depends on the deployment, not the plugin
-    from . import cam_intercom, cam_live
-except ImportError:  # noqa: BLE001 - optional local extension
-    cam_intercom = cam_live = None
-try:  # pragma: no cover - optional module
-    from . import presence
-except ImportError:  # noqa: BLE001 - optional local extension
-    presence = None
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,9 +86,7 @@ DEFAULT_CONFIG = {
     "llm_keyword_priority": "whitelist",  # whitelist | blacklist：两者同时命中时的裁决优先级
     # ---- 可选项开关（1.5.0 起：都在同一个条目里，不再一个模块一个条目）----
     # 键缺失视为「开」，兼容 1.5.0 之前的多条目配置（迁移时会把值写进来）。
-    "camera_enabled": True,         # 摄像头：NVR 对讲 / 实时流 / 抓拍
-    "washer_enabled": True,         # 洗衣机：midealocal 程序控制
-    "presence_enabled": True,       # 爱快在场：路由器终端上下线判定
+    "washer_enabled": True,         # 洗衣机：midealocal 程序控制（唯一可添加的可选模块）
 }
 WWW_DIR = "/config/www/xiaomi"
 DEFAULT_AUDIO_ID = "1732418460076477549"
@@ -572,18 +557,6 @@ MEDIA_CONTROL_SCHEMA = vol.Schema({
     ),
 })
 
-# ---- 摄像头云台（四方向微调） ------------------------------------------------
-# 这些小米摄像机不响应局域网 MiIO(54321)，但小米云的 /home/rpc/<did> 能原样
-# 下发 miio 指令（set_motor）。借 xiaomi_miot 的云账号签名调用，省去自己维护
-# 登录态与签名。一次调用 = 相机内部一个固定步长，没有角度参数。
-PTZ_DIRECTIONS = {"left": 1, "right": 2, "up": 3, "down": 4}
-CAM_PTZ_SCHEMA = vol.Schema({
-    vol.Required("cam"): cv.string,                    # keting / shinei / loudao
-    vol.Required("direction"): vol.In(list(PTZ_DIRECTIONS)),
-    vol.Optional("steps", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=8)),
-})
-
-
 async def _handle_list_playlists(call: ServiceCall) -> dict:
     hass = call.hass
     """返回 Subsonic 歌单列表（id / 名称 / 曲目数），供面板下拉选择。"""
@@ -794,304 +767,6 @@ def _speaker_for_trigger(hass, cfg, trigger_entity):
     return ""
 
 
-# ---------------------------------------------------------------------------
-# 控制台摄像头：事件快照列表 + 按需生成视频切片
-# 快照由 HA 自动化写入 /config/www/snaps/<YYYYMMDDHHMMSS>_<micro>.jpg；
-# 录像由 mibee-nvr 每小时合并为 h265 mp4，浏览器不能直接播，所以按需截取
-# 事件前后若干秒、转码成 h264 落到 /config/www/clips/ 再给前端播放。
-# ---------------------------------------------------------------------------
-_WWW = "/config/www"
-_SNAP_DIR = _WWW + "/snaps"
-_CLIP_DIR = _WWW + "/clips"
-# NVR 地址/账号与摄像头 ID 由「摄像头」条目（或本机 local_site.py）提供，
-# 见 site_config.cam_talk(hass)；未配置时相关服务不注册。
-
-
-def _snap_stamp(name: str) -> str:
-    """从快照文件名取出 14 位时间戳。
-
-    兼容两种命名：
-      20261207190449_018135.jpg          （老格式，楼道）
-      keting_20261207190449_018135.jpg   （带 cam 前缀，客厅/室内）
-    """
-    base = str(name).split("/")[-1].split("?")[0]
-    m = re.search(r"(\d{14})_\d{6}", base)
-    return m.group(1) if m else ""
-
-
-# 快照文件名：<可选 cam 前缀_>14位时间戳_6位微秒.jpg
-# 无前缀的老文件归属楼道（loudao），向下兼容。
-_SNAP_RE = re.compile(r"^(?:(loudao|keting|shinei)_)?(\d{14}_\d{6})\.jpg$")
-
-
-async def _handle_cam_ptz(call: ServiceCall) -> dict:
-    """摄像头云台四方向微调（走小米云 RPC，不依赖本地 MiIO）。
-
-    实测：这三台相机在局域网不响应 MiIO 54321（hello 无应答），但小米云的
-    ``/home/rpc/<did>`` 能原样下发 ``{"method":"set_motor","params":{"operation":N}}``，
-    返回里带 ``angle``/``elevation``（0-100 相对位置）。046c04（C200 云台版SE+）
-    对该指令回 "user ack timeout"，配置里标 supported=false，前端不显示方向盘。
-    """
-    from . import site_config
-
-    cams = site_config.cam_ptz(call.hass)
-    cam = str(call.data.get("cam") or "").strip()
-    direction = str(call.data.get("direction") or "").strip().lower()
-    cfg = cams.get(cam) or {}
-    if not cfg:
-        return {"ok": False, "error": "not_configured", "cam": cam}
-    if not cfg.get("supported"):
-        return {"ok": False, "error": "unsupported_model", "cam": cam}
-    if not call.hass.services.has_service("xiaomi_miot", "request_xiaomi_api"):
-        return {"ok": False, "error": "xiaomi_miot_missing"}
-    steps = int(call.data.get("steps", 1) or 1)
-    last: dict = {}
-    try:
-        for _ in range(steps):
-            resp = await call.hass.services.async_call(
-                "xiaomi_miot",
-                "request_xiaomi_api",
-                {
-                    "entity_id": cfg["entity"],
-                    "api": "/home/rpc/" + cfg["did"],
-                    "data": {
-                        "method": "set_motor",
-                        "params": {"operation": PTZ_DIRECTIONS[direction]},
-                    },
-                },
-                blocking=True,
-                return_response=True,
-            )
-            last = resp if isinstance(resp, dict) else {}
-            # async_call 直接返回服务处理函数的 response；有些版本/包装层
-            # 会再套一层 service_response，两种都认。
-            if isinstance(last.get("service_response"), dict):
-                last = last["service_response"]
-            err = last.get("error")
-            if isinstance(err, dict) and err:
-                return {
-                    "ok": False,
-                    "error": "device_error",
-                    "detail": str(err.get("message") or err)[:80],
-                    "cam": cam,
-                }
-    except Exception as err:  # noqa: BLE001 - 前端要拿到原因而不是 500
-        return {"ok": False, "error": "call_failed", "detail": str(err)[:120]}
-    pos = last.get("params") or {}
-    return {
-        "ok": True,
-        "cam": cam,
-        "direction": direction,
-        "angle": pos.get("angle"),
-        "elevation": pos.get("elevation"),
-    }
-
-
-async def _handle_list_camera_snaps(call: ServiceCall) -> dict:
-    """列出最近的摄像头事件快照。返回 [{name, stamp, time, cam, url}, ...]。"""
-    import os
-    limit = min(int(call.data.get("limit", 24)), 60)
-    want_cam = (call.data.get("cam") or "").strip()
-    try:
-        names = await call.hass.async_add_executor_job(os.listdir, _SNAP_DIR)
-    except Exception as e:
-        return {"ok": False, "error": "listdir_failed", "detail": str(e)[:120], "snaps": []}
-    matched = []
-    for n in names:
-        m = _SNAP_RE.match(n)
-        if m:
-            cam = m.group(1) or "loudao"  # 无前缀 = 楼道
-            if want_cam and cam != want_cam:
-                continue
-            matched.append((n, cam))
-    # 按文件名里的时间戳倒序（新格式前缀会打乱纯字符串序，统一用 stamp 排）
-    matched.sort(key=lambda x: _snap_stamp(x[0]), reverse=True)
-    out = []
-    for n, cam in matched[:limit]:
-        stamp = _snap_stamp(n)
-        # 文件名即本地时间：20261207190449 -> 2026-12-07 19:04:49
-        try:
-            t = datetime.strptime(stamp, "%Y%m%d%H%M%S").strftime("%m-%d %H:%M")
-        except Exception:
-            t = stamp
-        out.append({
-            "name": n,
-            "stamp": stamp,
-            "time": t,
-            "cam": cam,
-            "url": "/local/snaps/" + n,
-        })
-    return {"ok": True, "snaps": out}
-
-
-async def _handle_make_camera_clip(call: ServiceCall) -> dict:
-    """按快照时间戳截取一段事件视频（h264/mp4），返回可直接 <video> 播放的 URL。
-
-    优先复用已生成的切片；否则在 mibee-nvr 的小时录像里定位该时间点，
-    用 ffmpeg -ss 截取前后 6 秒并转成 h264。整个过程在 executor 里跑，
-    不阻塞 HA 事件循环。
-    """
-    import os
-    import subprocess
-
-    snap = str(call.data.get("snap") or "")
-    stamp = _snap_stamp(snap)
-    if not stamp:
-        return {"ok": False, "error": "bad_snap"}
-    from . import site_config
-
-    site = site_config.cam_talk(call.hass)
-    nvr_api = site.get("nvr_api") or ""
-    nvr_auth = tuple(site.get("nvr_auth") or ())
-    cam_ids = site.get("cam_ids") or {}
-    cam = (call.data.get("cam") or site.get("default_cam") or "cam").strip()
-    if not (nvr_api and nvr_auth and cam_ids.get(cam)):
-        return {"ok": False, "error": "nvr_not_configured"}  # 未配置摄像头条目 / local_site.py
-    seconds = max(4, min(int(call.data.get("seconds", 12)), 40))
-
-    os.makedirs(_CLIP_DIR, exist_ok=True)
-    out_name = "clip_%s_%s.mp4" % (cam, stamp)
-    out_path = os.path.join(_CLIP_DIR, out_name)
-    if os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
-        return {"ok": True, "url": "/local/clips/" + out_name, "cached": True}
-
-    from datetime import timedelta, timezone
-    import urllib.request
-    import base64
-
-    def _api(path: str) -> str:
-        tok = base64.b64encode(("%s:%s" % nvr_auth).encode()).decode()
-        req = urllib.request.Request(nvr_api + path, headers={"Authorization": "Basic " + tok})
-        return urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "replace")
-
-    def _find_and_clip():
-        """在 mibee-nvr 的小时录像里定位事件时间点，下载该录像并用 ffmpeg 截取转码。"""
-        try:
-            local = datetime.strptime(stamp, "%Y%m%d%H%M%S")
-        except Exception:
-            return None, "bad_stamp"
-        # 快照时间戳是本地时间（UTC+8），NVR API 用 UTC
-        utc = local.replace(tzinfo=timezone(timedelta(hours=8))).astimezone(timezone.utc)
-        q = utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-        cid = cam_ids.get(cam) or ""
-        # 查该时刻所在的录像（API 返回覆盖时间段的小时录像）
-        try:
-            data = json.loads(_api("/api/recordings?limit=8&camera_id=" + cid +
-                                   "&start=" + q + "&end=" + q))
-        except Exception as e:
-            return None, "api_failed:" + str(e)[:80]
-        recs = data.get("recordings", [])
-        if not recs:
-            # 放宽：查当天，再按时间挑最近的一条
-            try:
-                day0 = utc.strftime("%Y-%m-%dT00:00:00Z")
-                day1 = utc.strftime("%Y-%m-%dT23:59:59Z")
-                data = json.loads(_api("/api/recordings?limit=60&camera_id=" + cid +
-                                       "&start=" + day0 + "&end=" + day1))
-                recs = data.get("recordings", [])
-            except Exception:
-                recs = []
-        if not recs:
-            return None, "no_recording"
-
-        def _parse(ts):
-            try:
-                return datetime.fromisoformat(ts.replace("Z", "+00:00"))
-            except Exception:
-                return None
-
-        # 选覆盖该时刻的录像；否则取开始时间最接近的
-        def _score(r):
-            s = _parse(r.get("started_at") or "")
-            e = _parse(r.get("ended_at") or "")
-            if s and e and s <= utc <= e:
-                return 0
-            return abs((s - utc).total_seconds()) if s else 1e12
-
-        rec = min(recs, key=_score)
-        start = _parse(rec.get("started_at") or "")
-        if not start:
-            return None, "bad_recording_time"
-        offset = max(0, int((utc - start).total_seconds()) - seconds // 2)
-        rid = rec["id"]
-
-        # 下载录像到临时文件（HA 容器与 NVR 同网段，127.0.0.1:9090 可达）
-        tmp = out_path + ".src.mp4"
-        tok = base64.b64encode(("%s:%s" % nvr_auth).encode()).decode()
-        req = urllib.request.Request(nvr_api + "/api/recordings/" + str(rid) + "/download",
-                                     headers={"Authorization": "Basic " + tok})
-        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
-            while True:
-                chunk = resp.read(262144)
-                if not chunk:
-                    break
-                f.write(chunk)
-
-        # 截取并转码为 h264（NVR 录像是 h265，浏览器不能直接播）
-        cmd = [
-            "/usr/bin/ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-ss", str(offset), "-i", tmp, "-t", str(seconds),
-            "-vf", "scale='min(640,iw)':-2",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
-            "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", out_path,
-        ]
-        try:
-            r = subprocess.run(cmd, capture_output=True, timeout=120)
-            err = r.stderr.decode("utf-8", "replace")[-200:] if r.returncode != 0 else None
-        except Exception as e:
-            err = str(e)[:200]
-        try:
-            os.remove(tmp)
-        except Exception:
-            pass
-        return (None if not err else None), err or "done"
-
-    result, info = await call.hass.async_add_executor_job(_find_and_clip)
-    if result is None and info != "done":
-        return {"ok": False, "error": info, "stamp": stamp, "cam": cam}
-    if not os.path.exists(out_path) or os.path.getsize(out_path) < 1024:
-        return {"ok": False, "error": "clip_empty", "detail": str(info)[:120]}
-    return {"ok": True, "url": "/local/clips/" + out_name, "cached": False, "stamp": stamp}
-
-
-def _camera_ready(hass) -> bool:
-    """摄像头是否启用：开关打开 + NVR 地址 + 账号 + 至少一路摄像头。"""
-    from . import site_config
-
-    return bool(site_config.camera_enabled(hass))
-
-
-async def _setup_camera_services(hass) -> None:
-    """注册摄像头快照 / 切片服务（有配置才注册，幂等）。"""
-    if not _camera_ready(hass):
-        return
-    if not hass.services.has_service(DOMAIN, "list_camera_snaps"):
-        hass.services.async_register(
-            DOMAIN, "list_camera_snaps", _handle_list_camera_snaps,
-            supports_response=SupportsResponse.ONLY,
-        )
-    if not hass.services.has_service(DOMAIN, "make_camera_clip"):
-        hass.services.async_register(
-            DOMAIN, "make_camera_clip", _handle_make_camera_clip,
-            supports_response=SupportsResponse.ONLY,
-        )
-    if not hass.services.has_service(DOMAIN, "cam_ptz"):
-        hass.services.async_register(
-            DOMAIN, "cam_ptz", _handle_cam_ptz,
-            schema=CAM_PTZ_SCHEMA,
-            supports_response=SupportsResponse.ONLY,
-        )
-
-
-async def _setup_camera_endpoints(hass) -> None:
-    """挂对讲 WS 代理与实时流端点（模块内部再按配置自检）。"""
-    for mod, label in ((cam_intercom, "cam intercom proxy"), (cam_live, "cam live endpoint")):
-        if mod is None:
-            continue
-        try:
-            await mod.register(hass)
-        except Exception as e:  # noqa: BLE001 - one endpoint failing must not break setup
-            _LOGGER.warning("%s register failed: %s", label, e)
 
 
 async def _setup_washer_services(hass) -> None:
@@ -1103,79 +778,6 @@ async def _setup_washer_services(hass) -> None:
     from . import washer
 
     await washer.async_setup(hass)
-
-
-# ---- 爱快（iKuai）在场判定 -------------------------------------------------
-# 只对接爱快路由器的终端上下线接口，没有替代数据源；因此和摄像头/洗衣机一样
-# 由条目决定是否启用：没条目（也没 local_site.PRESENCE）就什么都不注册。
-
-
-def _presence_ready(hass) -> bool:
-    """在场判定是否已配置（有成员才算）。"""
-    if presence is None:
-        return False
-    try:
-        from . import site_config
-
-        return site_config.presence_enabled(hass)
-    except Exception:  # noqa: BLE001
-        return False
-
-
-async def _setup_presence(hass) -> None:
-    """按当前配置注册在场服务、挂端点、起轮询（幂等）。"""
-    if not _presence_ready(hass):
-        return
-    await presence.async_setup_services(hass)
-    manager = presence.get_manager(hass)
-    manager.reload_config()
-    if hass.is_running:
-        try:
-            await presence.register(hass)
-        except Exception as e:  # noqa: BLE001
-            _LOGGER.warning("presence endpoint register failed: %s", e)
-    if not hass.data[DOMAIN].get("_presence_task"):
-        hass.data[DOMAIN]["_presence_task"] = hass.async_create_background_task(
-            presence.async_presence_poller(hass), "xiaomi_voice_bridge_presence_poller"
-        )
-
-
-async def _unload_presence(hass) -> None:
-    """条目删除 / 配置清空：停轮询、撤服务。"""
-    task = hass.data.get(DOMAIN, {}).pop("_presence_task", None)
-    if task is not None:
-        try:
-            task.cancel()
-        except Exception:  # noqa: BLE001
-            pass
-    if presence is not None:
-        await presence.async_unsetup(hass)
-
-
-async def _forward_presence_trackers(hass) -> None:
-    """把 device_tracker 平台挂到主条目上（只在已配置且未挂过时）。"""
-    if not (_presence_ready(hass) and _has_local_platform("device_tracker")):
-        return
-    if hass.data[DOMAIN].get("_trackers_entry"):
-        return
-    entries = hass.config_entries.async_entries(DOMAIN)
-    entry = entries[0] if entries else None
-    if entry is None:
-        return
-    await hass.config_entries.async_forward_entry_setups(entry, ["device_tracker"])
-    hass.data[DOMAIN]["_trackers_entry"] = entry.entry_id
-
-
-async def _reload_presence_trackers(hass) -> None:
-    """成员变了以后重建追踪器实体（否则要等 HA 重启才生效）。"""
-    entry_id = hass.data.get(DOMAIN, {}).pop("_trackers_entry", None)
-    entry = hass.config_entries.async_get_entry(entry_id) if entry_id else None
-    if entry is not None:
-        try:
-            await hass.config_entries.async_forward_entry_unload(entry, "device_tracker")
-        except Exception as e:  # noqa: BLE001
-            _LOGGER.debug("presence: 卸载 device_tracker 平台失败: %s", e)
-    await _forward_presence_trackers(hass)
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
@@ -1221,23 +823,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             schema=MEDIA_CONTROL_SCHEMA,
             supports_response=SupportsResponse.OPTIONAL,
         )
-    # 摄像头事件快照 / 视频切片、洗衣机程序控制、爱快在场判定：都由「摄像头」
-    # 「洗衣机」「爱快在场」条目（或本机 local_site.py）决定是否注册，
-    # 见 async_setup_entry。
-    # 爱快在场：配置好了就注册服务；端点等 HA HTTP 起来后再挂（下面是 STARTED 钩子）
-    await _setup_presence(hass)
-    # 摄像头对讲 WS 代理 / 实时流 HTTP 端点：等 HA HTTP 起来后再挂路由
-    # （同源自 /api/*，HTTPS 复用反代）
-    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-    if not hass.data[DOMAIN].get("_cam_talk_hook"):
-        hass.data[DOMAIN]["_cam_talk_hook"] = True
-
-        async def _register_cam_talk(_event):
-            await _setup_camera_endpoints(hass)
-            # 在场端点同样等 HTTP 就绪；配置没启用的不挂（handler 里也会再判一次）
-            await _setup_presence(hass)
-
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _register_cam_talk)
+    # 洗衣机程序控制由「洗衣机」条目（或本机 local_site.py）决定是否注册，
+    # 见 async_setup_entry / _apply_modules。
     # Only now touch the persistent store (file I/O) — services are already visible.
     await _load_state(hass)
     # Start the lightweight conversation poller once per HA run.
@@ -1257,20 +844,12 @@ def _entry_kind(entry):
     return (entry.data or {}).get("_entry_kind", "main")
 
 
-def _has_local_platform(name):
-    """该平台模块是否存在（device_tracker 随集成发布，缺失时跳过 forward）。"""
-    base = os.path.dirname(__file__)
-    return os.path.isfile(os.path.join(base, name + ".py")) or os.path.isfile(
-        os.path.join(base, name, "__init__.py")
-    )
-
-
 async def _async_migrate_legacy_entries(hass, entry) -> None:
     """把 1.5.0 之前的多个条目并入唯一条目，然后删掉旧条目。
 
     旧版每个可选项各自一个 entry（data 里带 `_entry_kind`）。这里把它们的
     data/options 合并进保留条目的 options，并给没设过的开关补上 True——
-    否则「原本有摄像头条目」迁移完会变成关闭状态，等于悄悄停掉一个功能。
+    否则「原本有洗衣机条目」迁移完会变成关闭状态，等于悄悄停掉一个功能。
     """
     legacy = [
         other for other in hass.config_entries.async_entries(DOMAIN)
@@ -1292,17 +871,42 @@ async def _async_migrate_legacy_entries(hass, entry) -> None:
         hass.async_create_task(hass.config_entries.async_remove(other.entry_id))
 
 
+# 1.7.0 移除摄像头/爱快在后，用户 options 里可能残留这些键（含明文密码/令牌）。
+# 一次性擦除，既减少死数据也避免敏感信息继续留在配置库里。
+_RETIRED_CONFIG_KEYS = (
+    "camera_enabled", "nvr_api", "nvr_user", "nvr_password", "cam_map",
+    "default_cam", "go2rtc_rtsp", "stream_map", "ffmpeg_path",
+    "presence_enabled", "ikuai_source", "ikuai_host", "ikuai_token",
+    "home_window_min", "members",
+)
+
+
+def _strip_retired_config(hass, entry) -> None:
+    """从 options 里删掉已移除模块的残留键（含凭据）；没有改动就不写。"""
+    options = getattr(entry, "options", None) or {}
+    stale = [k for k in _RETIRED_CONFIG_KEYS if k in options]
+    if not stale:
+        return
+    cleaned = {k: v for k, v in options.items() if k not in _RETIRED_CONFIG_KEYS}
+    # added_modules 里旧的 camera / presence 也去掉，只留仍存在的 washer。
+    if "added_modules" in cleaned:
+        kept = [m for m in str(cleaned["added_modules"]).split(",") if m.strip() == "washer"]
+        cleaned["added_modules"] = ",".join(kept)
+    hass.config_entries.async_update_entry(entry, options=cleaned)
+    hass.data.setdefault(DOMAIN, {})["config"] = {**entry.data, **cleaned}
+    _LOGGER.info("xiaomi_voice_bridge: 清理已移除模块的残留配置键: %s", ", ".join(stale))
+
+
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     """Set up the single config entry.
 
-    一个条目装下全部配置：点歌本体（必需）+ AI 助手、摄像头、洗衣机、
-    爱快在场（可选，各有 `*_enabled` 开关）。关掉开关等于没配过：对应的服务
-    与 HTTP 端点都不注册（摄像头/洗衣机还接受本机 local_site.py 作为等价来源；
-    爱快在场只认开关）。device_tracker 平台只在在场判定启用后 forward 一次。
+    一个条目装下全部配置：点歌本体（必需）+ AI 助手 + 洗衣机（可选）。
+    洗衣机的 `washer_enabled` 关掉等于没配过：washer_start 服务不注册。
     """
     hass.data.setdefault(DOMAIN, {})
     if _entry_kind(entry) == "main":
         await _async_migrate_legacy_entries(hass, entry)
+    _strip_retired_config(hass, entry)
     hass.data[DOMAIN]["config"] = {**entry.data, **entry.options}
     hass.data[DOMAIN]["_config_entry_id"] = entry.entry_id
     if not hass.services.has_service(DOMAIN, "play"):
@@ -1320,33 +924,11 @@ def _washer_ready(hass) -> bool:
 
 
 async def _apply_modules(hass, initial: bool = False) -> None:
-    """按当前配置补齐或撤回各可选项（幂等）。"""
-    # 摄像头：服务 + 对讲/实时流端点（端点自带配置自检，关掉后返回 404）
-    if _camera_ready(hass):
-        await _setup_camera_services(hass)
-        if initial and hass.is_running:
-            # 运行中改配置：HTTP 已就绪，立刻挂端点（启动路径走 STARTED 钩子）
-            await _setup_camera_endpoints(hass)
-    else:
-        _teardown_camera_services(hass)
-    # 洗衣机
+    """按当前配置补齐或撤回各可选项（幂等）。目前只有洗衣机一个可添加模块。"""
     if _washer_ready(hass):
         await _setup_washer_services(hass)
     else:
         _teardown_washer_service(hass)
-    # 爱快在场：开关既是能力开关，也是「我有这台路由器」的声明
-    if _presence_ready(hass):
-        await _setup_presence(hass)
-        await _forward_presence_trackers(hass)
-    else:
-        await _unload_presence(hass)
-        await _reload_presence_trackers(hass)
-
-
-def _teardown_camera_services(hass) -> None:
-    for service in ("list_camera_snaps", "make_camera_clip", "cam_ptz"):
-        if hass.services.has_service(DOMAIN, service):
-            hass.services.async_remove(DOMAIN, service)
 
 
 def _teardown_washer_service(hass) -> None:
@@ -1361,21 +943,11 @@ async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
         # 旧的多条目之一：配置已并入主条目，卸载它不该撤掉主条目注册的服务。
         return True
     hass.data.get(DOMAIN, {}).pop("config", None)
-    _teardown_camera_services(hass)
     _teardown_washer_service(hass)
-    await _unload_presence(hass)
-    entry_id = hass.data.get(DOMAIN, {}).pop("_trackers_entry", None)
-    if entry_id:
-        try:
-            await hass.config_entries.async_forward_entry_unload(entry, "device_tracker")
-        except Exception as e:  # noqa: BLE001
-            _LOGGER.debug("presence: 卸载 device_tracker 平台失败: %s", e)
     return True
 
 
 async def async_update_listener(hass: HomeAssistant, entry) -> None:
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN]["config"] = {**entry.data, **entry.options}
-    if _camera_ready(hass) and hass.is_running:
-        await _setup_camera_endpoints(hass)
     await _apply_modules(hass)
