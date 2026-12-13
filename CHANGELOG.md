@@ -3,6 +3,26 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-13 — 1.9.0
+
+洗衣机配置节并入「家电控制」，配置界面重构为按 HA 设备聚合的两步向导：
+
+- **拆掉独立洗衣机节**：菜单不再有「洗衣机」项，`washer` 不再是可选模块；洗衣机作为
+  家电的一种 `kind=washer` 存在，复用 `washer.py` 的 `washing_data`（HA 原生集成做不到
+  选程序）。老 `washer_enabled`/`washer_devices`/`program__*` 成死数据，升级首次启动清理。
+- **按设备聚合**：家电控制主表按 HA `device_registry` 把实体归到设备，每台设备只显示一行
+  （名称 · 区域 · N 个实体）；勾选设备默认纳入其下**全部实体**。无 device 归属的实体按
+  domain 归到「未分组」。
+- **设备详情页（两步向导）**：主表勾设备后从「编辑设备详情」下拉选一台进入详情页，
+  可勾选/反选实体、改语音别名、选设备类型、用 JSON 框配置高级项（洗衣机多模式、
+  `default_program`、`washer_device_id`）；坏 JSON 拒绝保存。受 HA 原生 options flow
+  是静态表单的约束，用「进详情页」替代行内展开，不引入自定义前端。
+- **数据结构**：存 `appliance_devices`（一台一条，config 为 JSON 字符串）；运行时
+  `appliance.index()` 展开成扁平条目并保留 1.8.x `appliance_index` 兼容层，老用户不重配
+  也不失效。`_appliance_ready`/`_washer_ready` 同步认新结构，否则升级后服务不注册。
+
+注：洗衣机时长偏长（只传 program 不传 wash_time）与本次配置改造无关，另案处理。
+
 ## 2026-12-13 — 1.8.4
 
 大模型接手后爱编造「好的，已帮你调低音量/关灯/设闹钟」这类确认，可组件根本没有

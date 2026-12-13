@@ -58,11 +58,11 @@ washer_start:
           mode: box
 appliance_control:
   name: 控制家电（音桥白名单）
-  description: 直接控制一个在「家电控制 → 允许控制的家电」里勾选的 HA 实体。只接受 turn_on / turn_off（幂等，不会像 toggle 那样双重执行）。总开关关闭或实体未勾选时拒绝执行。
+  description: 直接控制一个在「家电控制」里勾选的 HA 实体。只接受 turn_on / turn_off（幂等，不会像 toggle 那样双重执行）。总开关关闭或实体未纳入时拒绝执行。
   fields:
     entity_id:
       name: 家电实体
-      description: 必须是 appliance_index 里勾选的实体，如 climate.living_room
+      description: 必须是已勾选设备下的实体（1.9.0 起设备聚合存储于 appliance_devices），如 climate.living_room
       required: true
       selector:
         entity:

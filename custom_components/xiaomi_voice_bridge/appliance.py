@@ -13,10 +13,17 @@
 勾选列表里的特殊成员：高级设置里把实体标记为「洗衣机」并选程序，接管时复用
 washer.py 的 washing_data 逻辑（HA 现有集成做不到的程序选择）。
 
-配置以 ``appliance_index``（JSON 文本）为准，每项形如：
-    {"entity_id": "climate.living_room", "aliases": "客厅空调,空调",
-     "kind": "generic", "program": "", "washer_device_id": ""}
-由 config_flow 生成；记忆旧配置或单测里没有这个键时，本模块等同于未启用。
+配置以 ``appliance_devices``（JSON 文本，1.9.0 起）为准，**一台设备一条**：
+    {"device_id":"<HA device id>", "name":"主卧洗衣机", "area":"主卧",
+     "kind":"washer", "entities":["switch.x","sensor.y"],
+     "aliases":"洗衣机,洗衣服",
+     "config":"{\\"programs\\":[...],\\"default_program\\":\\"water_mixed_wash\\",\\"washer_device_id\\":\\"10995\\"}"}
+其中 ``config`` 是 JSON 字符串（详情页高级配置框），洗衣机用它存多模式清单、
+默认程序与 midea device id。运行时 ``index()`` 把每台设备展开成扁平匹配条目，
+``program`` / ``washer_device_id`` 从 config 里取，供 ``_control_washer`` 复用。
+
+1.8.x 的扁平 ``appliance_index`` 仍可读取（兼容层）：新键不存在或为空时回落，
+老用户不升级配置也不失效。两者都没有时本模块等同于未启用。
 """
 from __future__ import annotations
 
@@ -61,19 +68,159 @@ def mode(cfg):
     return mode_value if mode_value in MODES else MODE_PASSTHROUGH
 
 
-def index(cfg):
-    """解析 appliance_index（JSON 文本或列表），坏数据返回空列表。"""
-    raw = (cfg or {}).get("appliance_index")
+def _load_json(raw, label):
+    """解析一个 JSON 文本（或已解析对象），坏数据返回 None 并告警。"""
     if not raw:
-        return []
+        return None
     try:
-        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        return json.loads(raw) if isinstance(raw, str) else raw
     except (TypeError, ValueError) as err:
-        _LOGGER.warning("appliance_index 解析失败: %s", err)
+        _LOGGER.warning("appliance %s 解析失败: %s", label, err)
+        return None
+
+
+def devices(cfg):
+    """解析 appliance_devices（JSON 文本或列表）：一台设备一条，坏数据当空。"""
+    parsed = _load_json((cfg or {}).get("appliance_devices"), "appliance_devices")
+    if not isinstance(parsed, list):
         return []
+    return [d for d in parsed if isinstance(d, dict) and d.get("device_id")]
+
+
+def device_config(device):
+    """把设备的高级 config（JSON 字符串）解析成 dict；坏 JSON 返回空 dict。
+
+    这是兼容层的关键：详情页的 JSON 框即使存了坏数据，也不能让运行时崩溃——
+    降级成空配置（跟随机器），match/control 照常工作。
+    """
+    raw = (device or {}).get("config")
+    if isinstance(raw, dict):
+        return raw
+    parsed = _load_json(raw, "device config")
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def expand_devices(device_list):
+    """把「设备为中心」条目展开成扁平匹配条目（复用既有 match/control）。
+
+    每台设备的每个 entity 生成一条扁平 item，继承 aliases/kind，并把 config 里的
+    ``default_program`` / ``washer_device_id`` 映射到 ``program`` / ``washer_device_id``。
+    """
+    out = []
+    for dev in device_list or []:
+        cfg = device_config(dev)
+        aliases = dev.get("aliases") or ""
+        kind = dev.get("kind") or KIND_GENERIC
+        program = str(cfg.get("default_program") or "")
+        wdev = str(cfg.get("washer_device_id") or "")
+        for eid in (dev.get("entities") or []):
+            if not eid:
+                continue
+            out.append({
+                "entity_id": eid,
+                "aliases": aliases,
+                "kind": kind,
+                "program": program,
+                "washer_device_id": wdev,
+                "device_id": str(dev.get("device_id") or ""),
+            })
+    return out
+
+
+def index(cfg):
+    """扁平匹配条目：优先新结构 appliance_devices 展开，回落老 appliance_index。
+
+    新结构存在且能解析出至少一台设备时完全接管；否则（老用户未升级、坏数据、
+    空清单）回落到 1.8.x 的 appliance_index，保持向后兼容。
+    """
+    dev_list = devices(cfg)
+    if dev_list:
+        return expand_devices(dev_list)
+    parsed = _load_json((cfg or {}).get("appliance_index"), "appliance_index")
     if not isinstance(parsed, list):
         return []
     return [item for item in parsed if isinstance(item, dict) and item.get("entity_id")]
+
+
+def validate_config(text):
+    """校验详情页 JSON 配置框。空串视为合法（空配置）；返回 (ok, 说明)。"""
+    if not text or not str(text).strip():
+        return True, "空配置"
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError) as err:
+        return False, f"JSON 格式错误: {err}"
+    if not isinstance(parsed, dict):
+        return False, "顶层必须是 JSON 对象 {...}"
+    return True, "OK"
+
+
+def invert_entities(selected, all_entities):
+    """详情页「反选」勾选：返回全集里未被选中的实体（保持全集顺序）。"""
+    chosen = {str(e) for e in (selected or [])}
+    return [str(e) for e in (all_entities or []) if str(e) not in chosen]
+
+
+def group_devices(entity_infos):
+    """把实体按 HA device 聚合（config_flow 侧已解析好名字/区域），纯函数。
+
+    ``entity_infos``: [{entity_id, device_id, name, area}, ...]；device_id 为空的
+    实体按 ``__domain__<domain>`` 归到「未分组」。返回按 device_id 排序的列表，
+    每项 {device_id, name, area, entities:[entity_id,...]}。
+    """
+    groups = {}
+    for info in entity_infos or []:
+        eid = str((info or {}).get("entity_id") or "").strip()
+        if not eid:
+            continue
+        did = str((info or {}).get("device_id") or "").strip()
+        if not did:
+            did = "__domain__" + eid.split(".", 1)[0]
+        g = groups.setdefault(did, {
+            "device_id": did,
+            "name": str((info or {}).get("name") or did),
+            "area": str((info or {}).get("area") or ""),
+            "entities": [],
+        })
+        if eid not in g["entities"]:
+            g["entities"].append(eid)
+    return [groups[k] for k in sorted(groups)]
+
+
+def build_devices(selected_ids, groups, existing):
+    """家电主表提交：把勾选的设备打包成 appliance_devices 列表（纯函数）。
+
+    - 勾选一台设备 → 默认纳入它下面**所有实体**（新设备）；
+    - 已在 existing 里的设备保留其 entities/aliases/kind/config（用户改过的不丢）；
+    - 勾选一台此前无实体的设备也照建条目，用户进详情页再挑实体。
+    ``groups``: group_devices() 的结果（dict 或按 device_id 索引均可）。
+    ``existing``: 旧的 appliance_devices 列表。
+    """
+    group_map = {str(g.get("device_id")): g for g in (groups or [])}
+    old_map = {str(d.get("device_id")): d for d in (existing or []) if isinstance(d, dict)}
+    out = []
+    for raw in selected_ids or []:
+        did = str(raw)
+        grp = group_map.get(did, {})
+        if did in old_map:
+            entry = dict(old_map[did])
+            # 名字/区域以 registry 为准刷新，实体/别名/类型/配置保留用户选择。
+            if grp.get("name"):
+                entry["name"] = grp["name"]
+            entry["area"] = grp.get("area", entry.get("area", ""))
+            entry.setdefault("entities", [])
+        else:
+            entry = {
+                "device_id": did,
+                "name": grp.get("name") or did,
+                "area": grp.get("area") or "",
+                "kind": KIND_GENERIC,
+                "entities": list(grp.get("entities") or []),
+                "aliases": "",
+                "config": "",
+            }
+        out.append(entry)
+    return out
 
 
 def _aliases(item):

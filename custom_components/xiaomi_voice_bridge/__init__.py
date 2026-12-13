@@ -854,6 +854,8 @@ _RETIRED_CONFIG_KEYS = (
     "default_cam", "go2rtc_rtsp", "stream_map", "ffmpeg_path",
     "presence_enabled", "ikuai_source", "ikuai_host", "ikuai_token",
     "home_window_min", "members",
+    # 1.9.0：洗衣机节并入家电控制，旧洗衣机配置成死数据（读侧已由 appliance_devices 接管）。
+    "washer_enabled", "washer_devices", "default_program", "program_entity",
 )
 
 
@@ -864,10 +866,11 @@ def _strip_retired_config(hass, entry) -> None:
     if not stale:
         return
     cleaned = {k: v for k, v in options.items() if k not in _RETIRED_CONFIG_KEYS}
-    # added_modules 里旧的 camera / presence 也去掉，只留仍存在的 washer / appliance。
+    # added_modules 里旧的 camera / presence / washer 也去掉（1.9.0 洗衣机并入
+    # 家电控制），只留仍存在的 appliance。
     if "added_modules" in cleaned:
         kept = [m for m in str(cleaned["added_modules"]).split(",")
-                if m.strip() in ("washer", "appliance")]
+                if m.strip() in ("appliance",)]
         cleaned["added_modules"] = ",".join(kept)
     hass.config_entries.async_update_entry(entry, options=cleaned)
     hass.data.setdefault(DOMAIN, {})["config"] = {**entry.data, **cleaned}
@@ -877,8 +880,9 @@ def _strip_retired_config(hass, entry) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     """Set up the single config entry.
 
-    一个条目装下全部配置：点歌本体（必需）+ AI 助手 + 洗衣机（可选）。
-    洗衣机的 `washer_enabled` 关掉等于没配过：washer_start 服务不注册。
+    一个条目装下全部配置：点歌本体（必需）+ AI 助手 + 家电控制（可选）。
+    1.9.0 起洗衣机并入家电控制：家电总开关关闭、或 appliance_devices 里没有
+    洗衣机类型设备时，washer_start 服务不注册。
     """
     hass.data.setdefault(DOMAIN, {})
     if _entry_kind(entry) == "main":
@@ -894,19 +898,34 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
 
 
 def _washer_ready(hass) -> bool:
-    """洗衣机是否启用：开关打开 + 填了 midealocal device_id。"""
-    from . import site_config
+    """洗衣机服务是否注册。
 
+    1.9.0 起洗衣机并入家电控制：优先看 appliance_devices 里是否有 kind=washer
+    的设备（且 config 带 washer_device_id）；回落老的 washer_enabled 开关，
+    保证 1.8.x 旧配置升级后 washer_start 仍能注册。
+    """
+    from . import appliance, site_config
+
+    cfg = site_config.entry(hass)
+    for dev in appliance.devices(cfg):
+        if str(dev.get("kind") or "") == appliance.KIND_WASHER:
+            # 洗衣机设备存在即注册服务；device_id 由调用方传入或运行时兜底解析。
+            return True
+    # 兼容层：老洗衣机节残留配置。
     return bool(site_config.washer_enabled(hass))
 
 
 def _appliance_ready(hass) -> bool:
-    """家电控制启用：总开关打开 + 至少勾选了一个实体。"""
-    from . import site_config
+    """家电控制启用：总开关打开 + 至少纳入了一台设备（或老结构一个实体）。"""
+    from . import appliance, site_config
 
     if not site_config.appliance_enabled(hass):
         return False
-    return bool((site_config.entry(hass).get("appliance_entities") or []))
+    cfg = site_config.entry(hass)
+    if appliance.devices(cfg):
+        return True
+    # 1.8.x 兼容：新结构为空时看老的扁平实体清单。
+    return bool((cfg.get("appliance_entities") or []) or appliance.index(cfg))
 
 
 async def _apply_modules(hass, initial: bool = False) -> None:
