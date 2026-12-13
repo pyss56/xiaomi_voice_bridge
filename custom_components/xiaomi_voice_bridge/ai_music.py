@@ -65,8 +65,50 @@ SYSTEM_PROMPT = (
     "\"songs\":[{\"title\":\"歌名\",\"artist\":\"歌手\"}]}\n"
     "要求：songs 给 3-5 首真实存在的中文歌曲，风格贴合用户心情；"
     "歌名与歌手必须尽量准确；如果用户没有表达听歌意图，reply 正常回答，"
-    "songs 返回空数组。"
+    "songs 返回空数组。\n"
+    "重要：你没有任何控制设备或执行操作的能力——不能调音量、开关灯/空调、"
+    "设闹钟/提醒、查询天气或执行任何其他操作。用户提出这类请求时，reply 必须"
+    "明确说明「这个我暂时做不到」之类的能力边界，绝不能说「好的」「已经帮你…」"
+    "等表示操作已执行的确认；只有真正点歌/听歌时才用「好的，这就为你播放」。"
 )
+
+# 大模型接手后爱编造「好的，音量已调低」「已帮你设好闹钟」这类确认，而桥其实
+# 没做任何设备操作。TTS 把它念出来就等于替模型撒谎。这里做确定性兜底：LLM 路径
+# 唯一的真实动作是「从曲库放一首歌」，没放出来就把这类确认换成能力边界话术。
+# 只匹配「确认/进行 + 动作动词」的组合，避免误伤「抱抱你」「我是小智」这类
+# 正常的无动作回答，也避免误伤真的在放歌时的「好的，这就为你播放」。
+CAPABILITY_REPLY = "抱歉，这个我暂时做不到。我只能帮你点歌放歌，其他事你可以直接对小爱说。"
+
+_FAKE_CONFIRM_LEAD = r"(好的|好嘞|收到|没问题|已(经)?|正在|这就|马上|立即|立刻|稍后|帮你|帮您|为您)"
+_FAKE_CONFIRM_ACTION = (
+    r"(调|开|关|设|提醒|定时|查询|查一下|订|播放|设置|静音|打开|关闭|"
+    r"记(下|住)?|写|执行|处理|搞定|完成)"
+)
+_FAKE_CONFIRM_RE = re.compile(
+    _FAKE_CONFIRM_LEAD + r"[^。！？\n]{0,16}?" + _FAKE_CONFIRM_ACTION
+)
+
+
+def is_fake_confirmation(reply):
+    """纯函数：这句 LLM 回复是不是「假装执行了某个操作」的确认。"""
+    text = re.sub(r"\s+", " ", str(reply or "")).strip()
+    if not text:
+        return False
+    return bool(_FAKE_CONFIRM_RE.search(text))
+
+
+def guard_llm_reply(reply, did_act):
+    """纯函数：没有真实动作时，禁止把模型的假确认念出去。
+
+    did_act=True（真的从曲库放出歌了）时原样返回——「好的这就播放」是真实确认。
+    否则若 reply 是假确认（或为空），换成明确的能力边界话术。
+    """
+    text = re.sub(r"\s+", " ", str(reply or "")).strip()
+    if did_act:
+        return text
+    if not text or is_fake_confirmation(text):
+        return CAPABILITY_REPLY
+    return text
 
 # Prompt for the "点歌无匹配" path: pick one of the concrete search hits.
 PICK_SYSTEM_PROMPT = (
@@ -619,8 +661,9 @@ async def handle_llm_music(hass, command, speaker, cfg):
     reply = result.get("reply") or "好的，这就为你播放"
     candidates = result.get("songs") or []
     if not candidates:
-        # 非听歌意图：只回答，不播放
-        await _tts(hass, session, cloud, device_id, speaker, reply)
+        # 非听歌意图：没有真实设备动作。绝不照念模型的假确认（"音量已调低"），
+        # 换成明确的能力边界话术；"抱抱你"这类正常无动作回答原样保留。
+        await _tts(hass, session, cloud, device_id, speaker, guard_llm_reply(reply, False))
         return True
 
     # 情绪感知：舒缓/治愈/低落等场景，钢琴版/纯音乐应优先而不是被剔除。
@@ -636,9 +679,10 @@ async def handle_llm_music(hass, command, speaker, cfg):
         await _tts(hass, session, cloud, device_id, speaker, "曲库里没找到合适的歌")
         return False
 
-    # The LLM's reply replaces the generic "正在搜索" hint. Use a cfg copy with
-    # announce_mode=full so push_song speaks that reply (short mode would only
-    # say "稍后" and drop it).
+    # The LLM's reply replaces the generic "正在搜索" hint. Strip fake device
+    # confirmations before it is spoken — a song playing is the only real action
+    # this path performs, so "这就为你播放" is fine but "已调低音量" is not.
+    reply = guard_llm_reply(reply, False)
     announce_cfg = dict(cfg or {})
     announce_cfg["announce_mode"] = "full"
 

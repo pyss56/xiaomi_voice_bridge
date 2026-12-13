@@ -3,6 +3,23 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-13 — 1.8.4
+
+大模型接手后爱编造「好的，已帮你调低音量/关灯/设闹钟」这类确认，可组件根本没有
+调用任何 HA 服务的代码——TTS 把它念出来，等于替模型撒谎。1.8.3 用内置闭嘴表盖住
+了几个已知说法，但换一句话模型照样编。1.8.4 从两处根治：
+
+- **提示词**：明确告诉模型它没有任何控制设备/执行操作的能力；非点歌请求必须说明
+  能力边界，禁止说「好的」「已经帮你…」这类确认。
+- **代码兜底**（`ai_music.guard_llm_reply`）：LLM 路径唯一的真实动作是「从曲库放出
+  一首歌」。没放出歌时，回复里若出现「确认/进行 + 动作动词」（调/开关/设/提醒/
+  查询…）就替换成明确的能力边界话术，绝不照念；「抱抱你」这类正常安慰、身份问答
+  不受影响。真的放出歌时原样保留「好的这就为你播放」。
+
+判定纯函数 `is_fake_confirmation` / `guard_llm_reply` 可离线单测，新增 19 项；回归
+ai_music 153/0、appliance 17/0、quiet 46/0、playlist_next 37/0、site_config 24/0、
+module_removal fail=0，全量 py_compile 通过。
+
 ## 2026-12-12 — 1.8.3
 
 音响说「好的，音量已调低，请多注意保暖。」—— 谁说的？答案是 **LLM 写的、音桥念的**，
