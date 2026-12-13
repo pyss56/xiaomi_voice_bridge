@@ -191,6 +191,42 @@ def _overrides(data: dict) -> dict:
     return out
 
 
+# 机器刚上电/刚被唤醒时会先「称重」（progress=weight）。这段时间里下发的
+# start 帧虽然带 program，机器却不采纳，会沿用面板里记忆的程序，于是"桥说
+# 混合洗、机器跑棉麻 / 跑超长时间"。人在面板上操作之所以正常，是因为人是等
+# 称重结束（滚筒转几下、显示重量）之后才按启动。所以桥必须等称重结束。
+_WEIGHING_PROGRESS = {"weight"}
+# 称重通常十几秒；给足余量但别把服务卡死。
+READY_TIMEOUT = 30.0
+# 机器处于这些状态说明已经在洗（或暂停在洗），不能再下发 start。
+_RUNNING_STATUS = {"start", "pause"}
+
+
+async def _wait_until_ready(
+    device, min_delay: float, timeout: float = READY_TIMEOUT
+) -> str:
+    """Wait until the machine stops weighing, then allow a program to land.
+
+    Returns the last observed ``progress`` (for logging). Bails out early if
+    the machine starts running on its own, so the caller can re-check status
+    instead of blindly sending start on top of an active cycle.
+    """
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    if min_delay > 0:
+        await asyncio.sleep(min_delay)
+    last = ""
+    while loop.time() - began < timeout:
+        last = str(device.get_attribute("progress") or "")
+        status = str(device.get_attribute("status") or "")
+        if status in _RUNNING_STATUS:
+            return last
+        if last not in _WEIGHING_PROGRESS and status in ("standby", "idle"):
+            return last
+        await asyncio.sleep(0.5)
+    return last
+
+
 def _build_payload(device, overrides: dict) -> bytes:
     """Build the washing_data bytes for these overrides without touching state."""
     snapshot = dict(device._attributes)  # noqa: SLF001 - read-only probe
@@ -260,14 +296,35 @@ async def _handle_washer_start(hass: HomeAssistant, call: ServiceCall) -> dict:
         }
 
     status = str(device.get_attribute("status") or "")
-    if status == "start" and not data.get("force"):
-        raise HomeAssistantError("洗衣机正在运行，先停止再重新启动")
+    if status in _RUNNING_STATUS and not data.get("force"):
+        raise HomeAssistantError("洗衣机正在运行或暂停中，先停止再重新启动")
 
+    delay = float(data.get("power_delay") or 5)
     if not device.get_attribute("power"):
         # Attribute writes must happen AFTER power-on: the machine reports its
         # own settings right after being powered, which would overwrite them.
         device.set_attribute(attr="power", value=True)
-        await asyncio.sleep(float(data.get("power_delay") or 5))
+        # 开机只是第一步；真正能落地程序要等称重结束（见 _wait_until_ready）。
+        _LOGGER.info(
+            "washer powered on, waiting for weighing to settle (min %.1fs)", delay
+        )
+        ready_progress = await _wait_until_ready(device, min_delay=delay)
+    else:
+        # 已经开机，但可能是刚被别的指令唤醒、正在称重，同样要等。
+        ready_progress = await _wait_until_ready(
+            device, min_delay=min(delay, 2.0)
+        )
+    _LOGGER.info(
+        "washer ready: progress=%s status=%s", ready_progress,
+        device.get_attribute("status"),
+    )
+
+    # 等待期间可能被别的自动化/面板启动，再查一次，避免叠加成一轮超长洗涤。
+    status = str(device.get_attribute("status") or "")
+    if status in _RUNNING_STATUS and not data.get("force"):
+        raise HomeAssistantError(
+            "洗衣机已在运行（等待称重期间被启动），未重复下发"
+        )
 
     # No await between these two lines: the start message snapshots the
     # attributes synchronously, and a status push could otherwise land in

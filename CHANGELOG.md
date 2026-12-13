@@ -3,6 +3,22 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-13 — 1.9.2
+
+修洗衣机"语音选混合洗、机器却跑棉麻/超长"的启动时序问题。根因不是时长字节
+（实测机器上报的 `wash_time`/`dehydration_time` 恒为 0，并非 0xFF），而是桥在
+开机后固定睡 5 秒就下发 `start`：此时机器还在**称重**（`progress=weight`），
+启动帧里的 `program` 被丢弃，机器沿用面板记忆的程序继续跑，一轮洗涤被拉长。
+
+recorder 数据可复现：失败两次是 `standby+weight` 后 5 秒 `start`（报 `cotton`），
+成功那次是 `weight` 结束后 23 秒 `start`（报 `water_mixed_wash`）。人也一样——
+面板操作总是在称重结束后才按启动。
+
+修复：`washer.py` 新增 `_wait_until_ready()`，开机后轮询等到 `progress` 离开
+`weight` 且 `status` 落到 `standby/idle` 再下发 `start`（最短仍尊重 `power_delay`，
+最长 30 秒兜底）；等待期间若机器已被别人启动则拒绝重复下发，避免叠加成一轮超长洗涤；
+"运行中"的保护从只看 `start` 扩展到 `start`/`pause`。
+
 ## 2026-12-13 — 1.9.1
 
 内置闭嘴表新增「摄像头」：摄像头能力已拆到布局图配套模块，音桥没有任何摄像头代码，
