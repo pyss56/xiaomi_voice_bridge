@@ -3,6 +3,12 @@
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 
+## 2026-12-13 — 1.9.1
+
+内置闭嘴表新增「摄像头」：摄像头能力已拆到布局图配套模块，音桥没有任何摄像头代码，
+语音里出现「打开摄像头 / 关闭摄像头 / 看摄像头」时桥接整句闭嘴，交给小爱原生处理，
+避免抢过来编一句假执行。闭嘴表仍由代码内置、整体开关控制，用户无需改配置。
+
 ## 2026-12-13 — 1.9.0
 
 洗衣机配置节并入「家电控制」，配置界面重构为按 HA 设备聚合的两步向导：
