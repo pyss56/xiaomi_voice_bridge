@@ -1,3 +1,7 @@
+## 1.12.1 — 修复 1.12.0 新服务未取 call.hass
+
+- `search_songs` / `play_songs` 补上 `hass = call.hass`，修复调用时报 `NameError: name 'hass' is not defined`。
+
 ## 1.12.0 — 搜歌与播放拆分为独立服务
 
 布局图音箱面板需要「先搜歌看多条候选，再决定播哪一首 / 全部播放」，原来 `play` 服务内部自动挑一首且不返回结果。本次新增两个服务：

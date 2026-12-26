@@ -696,6 +696,7 @@ async def _handle_search_songs(call: ServiceCall) -> dict:
     """按关键词查询 Subsonic 曲库，返回多条候选；只读，不碰设备、不发 TTS。"""
     from . import playlist_player as pp
 
+    hass = call.hass
     cfg = _get_config(hass)
     base = str(cfg.get("base_url") or "")
     if not base or "example.com" in base:
@@ -739,6 +740,7 @@ async def _handle_play_songs(call: ServiceCall) -> dict:
     """播放用户从搜索结果里选中的一首或多首歌（顺序按传入列表）。"""
     from . import playlist_player as pp
 
+    hass = call.hass
     cfg = _get_config(hass)
     speaker = (call.data.get("speaker") or "").strip()
     if not speaker:
