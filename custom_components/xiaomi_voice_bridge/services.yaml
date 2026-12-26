@@ -250,3 +250,77 @@ play_songs:
             - sequential
             - repeat_one
             - shuffle
+get_lyrics:
+  name: 获取歌词
+  description: 获取当前播放歌曲的逐行歌词（含时间戳，可选翻译）。
+  fields:
+    speaker:
+      name: 音箱
+      description: 播放中的音箱实体（用最近推送歌曲 ID 精确取词）
+      required: false
+      selector:
+        text:
+    song_id:
+      name: 歌曲 ID
+      description: Subsonic 歌曲 ID（可选）
+      required: false
+      selector:
+        text:
+    title:
+      name: 歌名
+      required: false
+      selector:
+        text:
+    artist:
+      name: 歌手
+      required: false
+      selector:
+        text:
+daily_songs:
+  name: 每日推荐
+  description: 返回当日推荐歌曲列表。
+  fields:
+    limit:
+      name: 数量
+      description: 默认 30，上限 50
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+    refresh:
+      name: 强制刷新
+      required: false
+      selector:
+        boolean:
+list_radio:
+  name: 电台列表
+  description: 返回 Subsonic 共享电台与用户电台列表。
+  fields:
+    refresh:
+      name: 强制刷新
+      required: false
+      selector:
+        boolean:
+play_radio:
+  name: 播放电台
+  description: 把指定电台推送到音箱播放（经 HA 转码中继）。
+  fields:
+    speaker:
+      name: 音箱
+      description: media_player.*_play_control
+      required: true
+      selector:
+        text:
+    station_id:
+      name: 电台 ID
+      description: list_radio 返回的 id
+      required: true
+      selector:
+        text:
+    name:
+      name: 电台名称
+      required: false
+      selector:
+        text:

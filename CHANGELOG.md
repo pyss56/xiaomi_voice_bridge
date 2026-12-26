@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-27 — 1.13.0
+
+为布局图播放器弹窗新增歌词、每日推荐、电台能力。
+
+- 新增 `music_extras.py`：`get_lyrics`（`getLyricsBySongId` 逐行歌词 + 翻译合并，回退 `getLyrics` / `search3`，缓存 10 分钟）、`daily_songs`（lxserver `getDailySongs`，回退 `getRandomSongs` / `getStarred2`，按日缓存 30 分钟）、`list_radio`（`getInternetRadioStations`）、`play_radio`（先 `stop_queue` 再推电台流），其中前三项带返回值。
+- 新增电台转码中继 `GET /api/xiaomi_voice_bridge/radio/{station_id}.mp3`：ffmpeg 将 HLS/AAC 转 128k MP3 流式回传，首块 15s 超时返回 502；免 Bearer（音箱拉流用）。
+- `push_song` 支持 `stream_path` 并在 `store` 记录 `_last_song`（含 `radio` 标记），供歌词按最近推送歌曲取词与电台归属判断。
+- `manifest.json` 1.13.0，`services.yaml` 追加 4 个服务定义。
+
 ## 2026-12-26 — 1.11.0
 
 非点歌请求切换到 HA 官方 AI tools（Assist 对话代理）；回答改成分段 TTS，修掉长回答「说一半不说了」。

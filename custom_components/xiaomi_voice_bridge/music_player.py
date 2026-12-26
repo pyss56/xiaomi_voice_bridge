@@ -636,7 +636,7 @@ async def _stop_twice(session, cloud, device_id, settle=None):
 
 
 async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
-                    announce=True, announcement=None, takeover=False):
+                    announce=True, announcement=None, takeover=False, stream_path=None):
     """Push a single song {id,title,artist} to a speaker via ubus.
 
     Shared by the point-song service and the playlist queue. Returns True if
@@ -658,7 +658,8 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
             "Set local_host to this HA instance's LAN address (e.g. http://192.168.1.2:8123).",
             local_host,
         )
-    local_url = f"{local_host}/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
+    path = stream_path or f"/api/xiaomi_voice_bridge/stream/{song_id}.mp3"
+    local_url = f"{local_host}{path}"
     # No pre-push probe: it used to wait up to 5s x2 for the first byte, then
     # still pushed the same URL. The stream view handles empty upstreams instead.
     _LOGGER.info("xiaomi_voice_bridge: stream URL %s", local_url)
@@ -724,10 +725,20 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
         title, audio_id, local_url,
         (rdt or {}).get("code"), ((rdt or {}).get("data") or {}).get("code"), ok,
     )
-    if ok:
-        # 记下本次真正送出的 audio_id 与接口，供归属校验区分「我的流 / 小爱自己的播放」。
+    def _remember():
         store.setdefault("_last_audio_id", {})[device_id] = str(audio_id)
         store.setdefault("_last_play_api", {})[device_id] = "music"
+        store.setdefault("_last_song", {})[speaker] = {
+            "id": song_id,
+            "title": title,
+            "artist": artist,
+            "radio": bool(song.get("_radio")),
+            "at": time.time(),
+        }
+
+    if ok:
+        # 记下本次真正送出的 audio_id 与接口，供归属校验区分「我的流 / 小爱自己的播放」。
+        _remember()
         return True
     # songloft's last resort: plain player_play_url, bypassing the music API
     # (no audioID, no lyrics). Some firmwares accept player_play_music with
@@ -746,6 +757,7 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
     if ok2:
         # player_play_url 不带 audio_id，无法做归属校验；标记接口让 guard 自动跳过。
         store.setdefault("_last_play_api", {})[device_id] = "url"
+        _remember()
     return ok2
 
 

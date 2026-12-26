@@ -38,6 +38,7 @@ Home Assistant 自定义集成，把小爱音箱的语音指令桥接到 HA 自�
 - `__init__.py` — 对话轮询器、去重状态、`xiaomi_voice_command` 事件、配置生命周期（单条目 + 旧多条目迁移）、`parse_time` 服务。
 - `music_player.py` — `xiaomi_voice_bridge.play` 服务、TTS / audioID 查询、局域网 MP3 流视图、ubus 停止、语音指令分流（播放控制 / 家电 / 明确点歌 / LLM 兜底）。
 - `playlist_player.py` — Subsonic 歌单发现、按音箱独立队列、ubus 播放状态轮询与自动下一首、歌单语音控制。
+- `music_extras.py`（1.13.0）— 歌词（`get_lyrics`）、每日推荐（`daily_songs`）、电台列表与点播（`list_radio` / `play_radio`），以及电台转码中继 `GET /api/xiaomi_voice_bridge/radio/{station_id}.mp3`（ffmpeg 转 128k MP3）。
 - `ai_music.py` — LLM 音乐助手：情绪点歌生成歌单、点歌无匹配时从候选里挑歌（Subsonic `search3` 校验后入内存队列播放）；1.10.1–1.11.0 起还负责知识问句联网搜索（360 优先 / Bing 兜底）、非点歌请求路由到 HA 官方对话代理（`conversation.process`）以及长回答分段 TTS。
 - `quiet.py` — 内置闭嘴词表（家电 / 闲聊 / 小爱原生指令）与它的整体开关、用户额外词的解析；纯 Python，无 HA 依赖，可离线单测。
 - `appliance_time.py` — 纯 Python 实现的中文时间短语解析器，供 `parse_time` 调用（仅用标准库，可单元测试）。
@@ -261,6 +262,9 @@ triggers:
 
 - `xiaomi_voice_bridge.play` — 供内部轮询器调用的音乐分发服务。
 - `xiaomi_voice_bridge.parse_time` — 纯响应、无副作用：将中文时间短语解析为本地绝对时间。
+- `xiaomi_voice_bridge.search_songs` / `play_songs`（1.12.0，带返回值）— 只读搜歌返回候选；按传入歌曲列表建队列播放。
+- `xiaomi_voice_bridge.get_lyrics` / `daily_songs` / `list_radio`（1.13.0，带返回值）— 当前曲目逐行歌词（可含翻译）、当日推荐曲目、电台列表。
+- `xiaomi_voice_bridge.play_radio`（1.13.0）— 清空队列并把指定电台经转码中继推送到音箱。
 
 ```yaml
 - action: xiaomi_voice_bridge.parse_time

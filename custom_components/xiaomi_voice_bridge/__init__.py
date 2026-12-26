@@ -1004,6 +1004,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     # `from . import ...` cannot create a circular import.
     from . import music_player
     await music_player.async_setup(hass)
+    # Lyrics / daily recommendations / internet radio relay (extra music pages)
+    from . import music_extras
+    await music_extras.async_setup(hass)
     # Appliance scheduling helper: Chinese time phrase -> absolute datetime.
     if not hass.services.has_service(DOMAIN, "parse_time"):
         hass.services.async_register(

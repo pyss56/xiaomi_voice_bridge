@@ -1,3 +1,15 @@
+## 1.13.0 — 歌词 / 每日推荐 / 电台服务与电台转码中继
+
+为布局图音乐播放器的「歌词 / 每日推荐 / 电台」页签提供后端能力：
+
+- `get_lyrics`（带返回值）：按 `speaker` 查最近推送歌曲的 Subsonic ID，调 `getLyricsBySongId` 返回逐行歌词 `{found, synced, lines:[{t,text,tr?}]}`（`t` 为秒，翻译并入同一时间戳行）；无 ID 时按 `title` / `artist` 调 `getLyrics`，仍无则 `search3` 取首条再查；结果缓存 10 分钟。
+- `daily_songs`（带返回值）：调 lxserver 扩展 `getDailySongs` 返回当日推荐（`limit` 上限 50，按当日缓存 30 分钟）；普通 Subsonic 回退 `getRandomSongs` → `getStarred2`。
+- `list_radio`（带返回值）：`getInternetRadioStations` 返回电台 `{id,name}` 列表（缓存 10 分钟）。
+- `play_radio`：先清空桥接队列（防自动续播盖台），再经 `push_song` 推送电台地址到音箱，返回 `{ok,id,name,error}`。
+- 新增 HTTP 视图 `GET /api/xiaomi_voice_bridge/radio/{station_id}.mp3`：用容器内 ffmpeg 把 HLS / AAC 等外部电台流转码为 128k MP3 边读边发（`StreamResponse`），首块 15 秒超时或空流返回 502；对小爱音箱只认局域网 MP3 地址的播放方式透明兼容。
+- `push_song` 新增 `stream_path` 参数（电台复用推流流程），并在 `hass.data` 记录 `_last_song`（每台音箱最近推送的 id / 歌名 / 歌手 / 是否电台）；`player_play_url` 回退成功时同样记录。
+- 需在容器内可执行 `ffmpeg`；缺 ffmpeg 时电台视图返回明确错误，其余功能不受影响。
+
 ## 1.12.1 — 修复 1.12.0 新服务未取 call.hass
 
 - `search_songs` / `play_songs` 补上 `hass = call.hass`，修复调用时报 `NameError: name 'hass' is not defined`。
