@@ -110,9 +110,12 @@ SEARCH_FAIL_REPLY = "抱歉，我这边暂时查不到相关资料，等会儿�
 
 # cn.bing.com without ensearch=1 returned degraded "dictionary" results for
 # "沈腾 欢迎来龙餐馆 剧情" (all ten hits were about the character 沈); forcing
-# ensearch=1 gave the actual film results. Keep both.
+# ensearch=1 gave the actual film results — but it is still flaky from this
+# host (occasionally a JS shell or unrelated hits), so 360 runs first and
+# Bing is the fallback. Baidu returns a captcha page from this IP.
 _BING_URL = "https://cn.bing.com/search"
-_BING_HEADERS = {
+_SO_URL = "https://www.so.com/s"
+_SEARCH_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -120,6 +123,11 @@ _BING_HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9",
     "Accept": "text/html,application/xhtml+xml",
 }
+SEARCH_ANSWER_HINT = (
+    "下面附有刚刚联网搜索到的结果。请只依据这些结果，用一两句口语化的话回答用户；"
+    "结果里没有明确提到的就直接说暂时查不到，不要编造；"
+    "这条回答不要推荐歌曲，songs 必须是空数组 []。"
+)
 
 # 大模型接手后爱编造「好的，音量已调低」「已帮你设好闹钟」这类确认，而桥其实
 # 没做任何设备操作。TTS 把它念出来就等于替模型撒谎。这里做确定性兜底：LLM 路径
@@ -695,7 +703,7 @@ async def _bing_search(session, query, limit=5):
     for attempt in range(2):
         try:
             async with session.get(
-                url, headers=_BING_HEADERS, timeout=SEARCH_TIMEOUT_SEC
+                url, headers=_SEARCH_HEADERS, timeout=SEARCH_TIMEOUT_SEC
             ) as resp:
                 if resp.status != 200:
                     _LOGGER.warning(
@@ -718,6 +726,87 @@ async def _bing_search(session, query, limit=5):
     return []
 
 
+def parse_so_results(html_text, limit=5):
+    """Pure: extract [{title, snippet}] from 360 (so.com) SERP HTML."""
+    out = []
+    blocks = re.findall(
+        r'<li[^>]+class="[^"]*\bres-list\b[^"]*"[^>]*>(.*?)</li>',
+        html_text or "",
+        re.S | re.I,
+    )
+    for block in blocks:
+        tm = re.search(r"<h3[^>]*>.*?<a[^>]*>(.*?)</a>", block, re.S | re.I)
+        title = _collapse_html(tm.group(1)) if tm else ""
+        if not title:
+            continue  # first res-list block is a <style> blob with no title
+        sm = re.search(
+            r'<p[^>]*class="[^"]*res-desc[^"]*"[^>]*>(.*?)</p>', block, re.S | re.I
+        )
+        snippet = ""
+        if sm:
+            inner = re.search(
+                r"<span[^>]*data-result-summary[^>]*>(.*?)</span>",
+                sm.group(1),
+                re.S | re.I,
+            )
+            snippet = _collapse_html(inner.group(1) if inner else sm.group(1))
+        if not snippet:
+            rich = re.search(
+                r'<div[^>]*class="[^"]*res-rich[^"]*"[^>]*>(.*?)</div>',
+                block,
+                re.S | re.I,
+            )
+            if rich:
+                snippet = _collapse_html(rich.group(1))
+        if not snippet:
+            rest = re.sub(r"<h3[^>]*>.*?</h3>", " ", block, flags=re.S | re.I)
+            snippet = _collapse_html(rest)[:200]
+        out.append({"title": title[:120], "snippet": snippet[:320]})
+        if len(out) >= int(limit or 5):
+            break
+    return out
+
+
+async def _so_search(session, query, limit=5):
+    """360 (so.com) SERP scrape. Returns [] on failure."""
+    query = str(query or "").strip()
+    if not query:
+        return []
+    url = _SO_URL + "?" + urllib.parse.urlencode({"q": query, "rn": str(int(limit or 5) + 2)})
+    for attempt in range(2):
+        try:
+            async with session.get(
+                url, headers=_SEARCH_HEADERS, timeout=SEARCH_TIMEOUT_SEC
+            ) as resp:
+                if resp.status != 200:
+                    _LOGGER.warning(
+                        "xiaomi_voice_bridge ai_music: so.com HTTP %s (try %d)",
+                        resp.status,
+                        attempt + 1,
+                    )
+                    continue
+                text = await resp.text()
+        except Exception as err:  # noqa: BLE001 - search is best effort
+            _LOGGER.warning(
+                "xiaomi_voice_bridge ai_music: so.com search failed (try %d): %s",
+                attempt + 1,
+                err,
+            )
+            continue
+        results = parse_so_results(text, limit)
+        if results:
+            return results
+    return []
+
+
+async def web_search(session, query, limit=5):
+    """Search with 360 first, Bing ensearch as fallback. Returns [] if both fail."""
+    results = await _so_search(session, query, limit)
+    if results:
+        return results
+    return await _bing_search(session, query, limit)
+
+
 def format_search_results(query, results):
     """Pure: tool message body fed back to the LLM."""
     lines = [f"搜索关键词：{query}", "搜索结果："]
@@ -738,13 +827,57 @@ def _fallback_plain_reply(content):
     return {"reply": text, "songs": []}
 
 
+def build_search_query(command):
+    """Pure: search query from the spoken command (strip wake name/trailing punctuation)."""
+    q = str(command or "").strip()
+    q = re.sub(r"^(?:小智|小爱|小志|小艺|小度)[，,、\s]*", "", q)
+    q = re.sub(r"[？?。！!，,\s]+$", "", q)
+    return q[:80]
+
+
+async def _answer_with_search(hass, command, cfg):
+    """Deterministic path for knowledge questions: search first, then grounded LLM reply.
+
+    The gateway model often ignores the web_search tool and answers from stale
+    memory, so for knowledge questions the bridge runs the search itself and
+    puts the results in the system message. Search failure degrades to a fixed
+    "查不到" reply with no songs.
+    """
+    session = async_get_clientsession(hass)
+    query = build_search_query(command)
+    results = await web_search(session, query)
+    if not results:
+        _LOGGER.warning(
+            "xiaomi_voice_bridge ai_music: web search failed for %r, degrade to no-answer",
+            str(command or "")[:40],
+        )
+        return {"reply": SEARCH_FAIL_REPLY, "songs": [], "search_failed": True}
+    system = (
+        system_prompt(cfg)
+        + "\n\n"
+        + SEARCH_ANSWER_HINT
+        + "\n\n【联网搜索结果】\n"
+        + format_search_results(query, results)
+    )
+    content = await _llm_chat(hass, cfg, system, command, temperature=0.3)
+    parsed = parse_song_json(content)
+    if parsed is None:
+        parsed = _fallback_plain_reply(content)
+    if parsed is None:
+        return None
+    parsed["songs"] = []
+    return parsed
+
+
 async def _ask_llm(hass, command, cfg):
-    """Ask the LLM; knowledge questions may trigger a Bing search tool loop.
+    """Ask the LLM. Knowledge questions search first; others may use the tool loop.
 
     Returns {'reply', 'songs', 'search_failed'?} or None. When the web search
     fails it degrades to a fixed "查不到" reply with no songs, so a knowledge
     question can never leak into playback.
     """
+    if is_knowledge_question(command):
+        return await _answer_with_search(hass, command, cfg)
     session = async_get_clientsession(hass)
     system = system_prompt(cfg) + "\n" + WEB_SEARCH_HINT
     messages = [
@@ -791,7 +924,7 @@ async def _ask_llm(hass, command, cfg):
                 query = str(raw_args or "").strip()
             if not query:
                 query = str(command or "").strip()
-            results = await _bing_search(session, query)
+            results = await web_search(session, query)
             if results:
                 used = True
             messages.append(
