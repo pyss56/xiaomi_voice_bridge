@@ -31,6 +31,11 @@ For the llm bucket this module:
   1. asks the one-api chat endpoint (the same backend as the HA conversation
      agent, called directly so its broken media_play_announcement action is
      bypassed) for {"reply", "songs":[{title,artist}]};
+  1b. offers a web_search tool: the model may request a Bing query; the bridge
+     scrapes Bing (ensearch=1) and feeds results back. If the search fails,
+     it speaks a fixed "查不到" reply with no songs (never fabricates);
+     knowledge questions (讲什么/剧情/新闻…) never trigger playback even if
+     the model fills songs;
   2. validates every suggested song against Subsonic search3 and drops the
      ones that are not in the library;
   3. pushes the FIRST valid song immediately (so playback starts without
@@ -40,6 +45,7 @@ For the llm bucket this module:
 No Subsonic playlist is created: the queue is temporary, as requested.
 """
 import asyncio
+from html import unescape
 import json
 import re
 import time
@@ -59,18 +65,61 @@ from .quiet import BUILTIN_QUIET_WORDS, builtin_quiet_on
 from .music_player import _tts, push_song
 
 SYSTEM_PROMPT = (
-    "你是家庭音乐助手。用户会说此刻的心情或想听歌的请求。\n"
+    "你是家庭语音助手，既能陪用户聊天、回答常识问题，也能帮用户点歌放歌。\n"
+    "用户问影视剧情、新闻、人物、百科等事实性问题时，简短如实回答；"
+    "不确定时用 web_search 工具查，查不到就直说不知道，绝不编造。\n"
     "只输出一个 JSON 对象，不要代码块标记，不要任何解释文字。\n"
-    "格式：{\"reply\":\"一句温暖简短的中文回应(20字内)\","
+    "格式：{\"reply\":\"一句口语化的中文回应(60字内)\","
     "\"songs\":[{\"title\":\"歌名\",\"artist\":\"歌手\"}]}\n"
-    "要求：songs 给 3-5 首真实存在的中文歌曲，风格贴合用户心情；"
-    "歌名与歌手必须尽量准确；如果用户没有表达听歌意图，reply 正常回答，"
-    "songs 返回空数组。\n"
+    "要求：只有用户明确想听歌/点歌/让你推荐歌曲时，songs 才给 1-5 首真实存在的中文歌曲，"
+    "歌名与歌手必须尽量准确；用户问知识、剧情、新闻或其他非听歌问题时，"
+    "songs 必须是空数组 []。\n"
     "重要：你没有任何控制设备或执行操作的能力——不能调音量、开关灯/空调、"
     "设闹钟/提醒、查询天气或执行任何其他操作。用户提出这类请求时，reply 必须"
     "明确说明「这个我暂时做不到」之类的能力边界，绝不能说「好的」「已经帮你…」"
     "等表示操作已执行的确认；只有真正点歌/听歌时才用「好的，这就为你播放」。"
 )
+
+# ---- Web search tool (Bing HTML scrape) -----------------------------------
+# The gateway model (agnes-3.0-flash) has no built-in browsing and its knowledge
+# cut off before 2026 films, but it DOES emit function calls when given a tool
+# definition. So the bridge runs the search itself: model asks web_search ->
+# Bing HTML scrape -> results fed back as a tool message -> model writes reply.
+WEB_SEARCH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "web_search",
+        "description": "联网搜索实时或不确定的信息（影视剧情、新闻、人物、百科等）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "搜索关键词"},
+            },
+            "required": ["query"],
+        },
+    },
+}
+WEB_SEARCH_HINT = (
+    "遇到你不确定、或涉及影视/新闻/人物/事实的问题，先调用 web_search 工具查询再回答；"
+    "只依据查到的结果回答，查不到就说没查到，不要凭记忆编造。"
+)
+SEARCH_TIMEOUT_SEC = 6.0
+MAX_SEARCH_ROUNDS = 2
+MAX_SEARCH_QUERIES = 2
+SEARCH_FAIL_REPLY = "抱歉，我这边暂时查不到相关资料，等会儿再问我吧。"
+
+# cn.bing.com without ensearch=1 returned degraded "dictionary" results for
+# "沈腾 欢迎来龙餐馆 剧情" (all ten hits were about the character 沈); forcing
+# ensearch=1 gave the actual film results. Keep both.
+_BING_URL = "https://cn.bing.com/search"
+_BING_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Accept": "text/html,application/xhtml+xml",
+}
 
 # 大模型接手后爱编造「好的，音量已调低」「已帮你设好闹钟」这类确认，而桥其实
 # 没做任何设备操作。TTS 把它念出来就等于替模型撒谎。这里做确定性兜底：LLM 路径
@@ -119,7 +168,7 @@ PICK_SYSTEM_PROMPT = (
 
 # 拟人名：配置了就把"你是家庭音乐助手"换成"你叫「小智」"，让回复以第一人称自称。
 # 空 = 保持原来的泛化角色（家庭音乐助手）。
-_PERSONA_LEAD = "你是家庭音乐助手。"
+_PERSONA_LEAD = "你是家庭语音助手，既能陪用户聊天、回答常识问题，也能帮用户点歌放歌。\n"
 
 
 def persona_name(cfg):
@@ -532,8 +581,8 @@ def _llm_settings(hass, cfg):
     return base, key, model
 
 
-async def _llm_chat(hass, cfg, system, user, temperature=0.4):
-    """One-shot chat completion. Returns raw content string or None."""
+async def _llm_request(hass, cfg, messages, temperature=0.4, tools=None):
+    """POST one chat completion. Returns the first choice's message dict, or None."""
     global _LLM_MISSING_WARNED
 
     base, key, model = _llm_settings(hass, cfg)
@@ -556,11 +605,11 @@ async def _llm_chat(hass, cfg, system, user, temperature=0.4):
     payload = {
         "model": model,
         "temperature": temperature,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
+        "messages": messages,
     }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
     session = async_get_clientsession(hass)
     try:
         async with session.post(
@@ -573,16 +622,226 @@ async def _llm_chat(hass, cfg, system, user, temperature=0.4):
                 _LOGGER.warning("xiaomi_voice_bridge ai_music: LLM HTTP %s", resp.status)
                 return None
             data = await resp.json()
-        return (data.get("choices") or [{}])[0].get("message", {}).get("content")
+        return (data.get("choices") or [{}])[0].get("message")
     except Exception as err:  # noqa: BLE001 - LLM is a best-effort fallback
         _LOGGER.warning("xiaomi_voice_bridge ai_music: LLM call failed: %s", err)
         return None
 
 
+async def _llm_chat(hass, cfg, system, user, temperature=0.4):
+    """One-shot chat completion. Returns raw content string or None."""
+    msg = await _llm_request(
+        hass,
+        cfg,
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        temperature=temperature,
+    )
+    if not isinstance(msg, dict):
+        return None
+    return msg.get("content")
+
+
+def _collapse_html(fragment):
+    text = re.sub(r"<[^>]+>", "", fragment or "")
+    text = unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def parse_bing_results(html_text, limit=5):
+    """Pure: extract [{title, snippet}] from Bing SERP HTML."""
+    out = []
+    blocks = re.findall(
+        r'<li[^>]+class="[^"]*\bb_algo\b[^"]*"[^>]*>(.*?)</li>',
+        html_text or "",
+        re.S | re.I,
+    )
+    for block in blocks:
+        tm = re.search(r"<h2[^>]*>.*?<a[^>]*>(.*?)</a>", block, re.S | re.I)
+        title = _collapse_html(tm.group(1)) if tm else ""
+        sm = re.search(r"<p[^>]*>(.*?)</p>", block, re.S | re.I)
+        snippet = _collapse_html(sm.group(1)) if sm else ""
+        if not snippet:
+            sm2 = re.search(
+                r'class="[^"]*b_caption[^"]*"[^>]*>(.*?)</(?:div|p)>', block, re.S | re.I
+            )
+            snippet = _collapse_html(sm2.group(1)) if sm2 else ""
+        if title or snippet:
+            out.append({"title": title[:120], "snippet": snippet[:320]})
+        if len(out) >= int(limit or 5):
+            break
+    return out
+
+
+async def _bing_search(session, query, limit=5):
+    """Bing HTML scrape (best effort, one retry). Returns [] on any failure.
+
+    ensearch=1 avoids the CN degraded page (dictionary results); Bing also
+    intermittently serves a JS shell without b_algo blocks, hence the retry.
+    """
+    query = str(query or "").strip()
+    if not query:
+        return []
+    params = {
+        "q": query,
+        "ensearch": "1",
+        "setlang": "zh-Hans",
+        "mkt": "zh-CN",
+        "count": str(int(limit or 5) + 3),
+    }
+    url = _BING_URL + "?" + urllib.parse.urlencode(params)
+    for attempt in range(2):
+        try:
+            async with session.get(
+                url, headers=_BING_HEADERS, timeout=SEARCH_TIMEOUT_SEC
+            ) as resp:
+                if resp.status != 200:
+                    _LOGGER.warning(
+                        "xiaomi_voice_bridge ai_music: bing HTTP %s (try %d)",
+                        resp.status,
+                        attempt + 1,
+                    )
+                    continue
+                text = await resp.text()
+        except Exception as err:  # noqa: BLE001 - search is best effort
+            _LOGGER.warning(
+                "xiaomi_voice_bridge ai_music: bing search failed (try %d): %s",
+                attempt + 1,
+                err,
+            )
+            continue
+        results = parse_bing_results(text, limit)
+        if results:
+            return results
+    return []
+
+
+def format_search_results(query, results):
+    """Pure: tool message body fed back to the LLM."""
+    lines = [f"搜索关键词：{query}", "搜索结果："]
+    if not results:
+        lines.append("（无结果）")
+    for i, item in enumerate(results or [], 1):
+        title = str(item.get("title") or "").strip()
+        snippet = str(item.get("snippet") or "").strip()
+        lines.append(f"{i}. {title}：{snippet}")
+    return "\n".join(lines)[:2400]
+
+
+def _fallback_plain_reply(content):
+    """Pure: accept a short plain-text answer when the model skipped JSON."""
+    text = re.sub(r"\s+", " ", str(content or "")).strip().strip('"')
+    if not text or "{" in text or len(text) > 80:
+        return None
+    return {"reply": text, "songs": []}
+
+
 async def _ask_llm(hass, command, cfg):
-    """Ask the LLM for a mood playlist. Returns parsed dict or None."""
-    content = await _llm_chat(hass, cfg, system_prompt(cfg), command, temperature=0.4)
-    return parse_song_json(content)
+    """Ask the LLM; knowledge questions may trigger a Bing search tool loop.
+
+    Returns {'reply', 'songs', 'search_failed'?} or None. When the web search
+    fails it degrades to a fixed "查不到" reply with no songs, so a knowledge
+    question can never leak into playback.
+    """
+    session = async_get_clientsession(hass)
+    system = system_prompt(cfg) + "\n" + WEB_SEARCH_HINT
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": command},
+    ]
+    msg = await _llm_request(
+        hass, cfg, messages, temperature=0.4, tools=[WEB_SEARCH_TOOL]
+    )
+    if not isinstance(msg, dict):
+        return None
+
+    for _round in range(MAX_SEARCH_ROUNDS):
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            break
+        messages.append(
+            {
+                "role": "assistant",
+                "content": msg.get("content") or "",
+                "tool_calls": calls,
+            }
+        )
+        used = False
+        for call in calls[:MAX_SEARCH_QUERIES]:
+            fn = (call or {}).get("function") or {}
+            name = str(fn.get("name") or "")
+            call_id = str((call or {}).get("id") or "")
+            if name != "web_search":
+                messages.append(
+                    {"role": "tool", "tool_call_id": call_id, "content": "unknown tool"}
+                )
+                continue
+            raw_args = fn.get("arguments")
+            query = ""
+            try:
+                parsed = (
+                    json.loads(raw_args)
+                    if isinstance(raw_args, str)
+                    else (raw_args or {})
+                )
+                query = str((parsed or {}).get("query") or "").strip()
+            except Exception:  # noqa: BLE001 - tolerate malformed args
+                query = str(raw_args or "").strip()
+            if not query:
+                query = str(command or "").strip()
+            results = await _bing_search(session, query)
+            if results:
+                used = True
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": format_search_results(query, results),
+                }
+            )
+        if not used:
+            _LOGGER.warning(
+                "xiaomi_voice_bridge ai_music: web search failed for %r, degrade to no-answer",
+                str(command or "")[:40],
+            )
+            return {"reply": SEARCH_FAIL_REPLY, "songs": [], "search_failed": True}
+        msg = await _llm_request(hass, cfg, messages, temperature=0.3, tools=None)
+        if not isinstance(msg, dict):
+            return None
+
+    content = msg.get("content")
+    parsed = parse_song_json(content)
+    if parsed is None:
+        parsed = _fallback_plain_reply(content)
+    return parsed
+
+
+# 知识问句判定：问「讲什么/剧情/主演/新闻…」且没有点歌意图词时，即使模型
+# 误把 songs 填满，也绝不推歌（实测 flash 模型把影视问题当点歌放过儿歌）。
+_KNOWLEDGE_QUESTION_MARKERS = (
+    "什么", "为什么", "为何", "怎么", "怎样", "如何", "哪个", "哪里", "哪儿",
+    "哪些", "谁", "多少", "多久", "多大", "几", "是不是", "能不能", "有没有",
+    "可不可以", "吗", "讲", "剧情", "故事", "主演", "导演", "演员", "上映",
+    "介绍", "意思", "区别", "原理", "原因", "历史", "新闻", "百科",
+)
+_MUSIC_INTENT_MARKERS = (
+    "播放", "放一首", "放首", "放点", "放歌", "来一首", "来首", "来点", "来几首",
+    "点歌", "听歌", "听一首", "听点", "歌曲", "什么歌", "哪些歌", "什么音乐",
+    "歌单", "专辑", "歌手", "乐队", "音乐", "唱歌", "唱一首", "推荐歌",
+    "推荐点歌", "推荐几首", "推荐首", "随便放",
+)
+
+
+def is_knowledge_question(command):
+    """Pure: is this a knowledge question rather than a play/listen request?"""
+    cmd = str(command or "")
+    if not cmd:
+        return False
+    if any(m in cmd for m in _MUSIC_INTENT_MARKERS):
+        return False
+    return any(m in cmd for m in _KNOWLEDGE_QUESTION_MARKERS)
 
 
 def parse_pick_index(content, count):
@@ -665,9 +924,16 @@ async def handle_llm_music(hass, command, speaker, cfg):
         await _tts(hass, session, cloud, device_id, speaker, "我没太听明白，换个说法试试")
         return False
 
-    reply = result.get("reply") or "好的，这就为你播放"
+    reply = result.get("reply") or ""
     candidates = result.get("songs") or []
+    if is_knowledge_question(command):
+        # 知识问句一律不放歌（即便模型误填了 songs），也不照念它的假确认。
+        candidates = []
+        if not reply:
+            reply = "这个我暂时答不上来。"
     if not candidates:
+        if not reply:
+            reply = "好的，这就为你播放"
         # 非听歌意图：没有真实设备动作。绝不照念模型的假确认（"音量已调低"），
         # 换成明确的能力边界话术；"抱抱你"这类正常无动作回答原样保留。
         await _tts(hass, session, cloud, device_id, speaker, guard_llm_reply(reply, False))
