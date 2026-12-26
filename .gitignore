@@ -16,3 +16,7 @@ xiaomi_voice_bridge_site.json
 # 独立配置目录：真实站点配置不入库，仅保留配置说明
 config/*
 !config/README.md
+
+# 私有本地文档（含 HA 地址 / 实体清单 / 暴露设置等部署隐私），禁止入库
+/local/
+*.local.md
