@@ -639,6 +639,7 @@ PLAY_PLAYLIST_SCHEMA = vol.Schema({
     vol.Optional("playlist_id", default=""): cv.string,
     vol.Optional("name", default=""): cv.string,       # 没给 id 时按名字找
     vol.Optional("shuffle", default=False): cv.boolean,
+    vol.Optional("mode"): vol.In(["sequential", "repeat_one", "shuffle"]),
 })
 
 LIST_PLAYLIST_SONGS_SCHEMA = vol.Schema({
