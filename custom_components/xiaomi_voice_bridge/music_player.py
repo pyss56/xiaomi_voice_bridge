@@ -778,6 +778,16 @@ async def async_setup(hass):
                 if ts < cutoff:
                     recent_cmds.pop(k, None)
 
+        # 电视语音投屏（1.10.0）：放在停止/家电/歌单之前，避免「电视停止播放」
+        # 被音箱停播吞掉。命中后独占处理（失败也只记日志），不再往下分流；
+        # 请求里带上触发音箱 speaker，后端按绑定决定续播账号。
+        try:
+            from . import tv_player
+            if await tv_player.handle_command(hass, command, speaker, _get_config(hass)):
+                return
+        except Exception as err:  # noqa: BLE001 - 投屏失败不该拖垮语音监听
+            _LOGGER.error("xiaomi_voice_bridge tv command failed for %r: %s", command, err)
+
         # Stop always wins: clear any active queue and halt playback.
         stopped = await async_handle_stop_command(hass, command, speaker)
         if stopped:
@@ -836,9 +846,10 @@ async def async_setup(hass):
         if command and not (call.data.get("keyword") or "").strip() and not (call.data.get("artist") or "").strip():
             from . import ai_music
             route = ai_music.classify_command(command, cfg)
-            if route in ("control", "blacklist", "appliance", "chat"):
-                # appliance（家电接管）由 xiaomi_voice_command 事件监听器执行，
-                # play 服务这里只负责点歌，不能把它当成歌去搜索。
+            if route in ("control", "blacklist", "appliance", "chat", "tv"):
+                # appliance（家电接管）由 xiaomi_voice_command 事件监听器执行；
+                # tv（电视投屏）同样由事件监听器独占。play 服务这里只负责点歌，
+                # 不能把它们当成歌去搜索。
                 _LOGGER.debug("xiaomi_voice_bridge.play: skip %s command %r", route, command)
                 return
             # route == "song" falls through; route == "llm" is handled post-dedup.

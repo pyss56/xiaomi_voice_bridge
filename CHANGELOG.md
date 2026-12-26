@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-26 — 1.10.0
+
+新增**电视语音投屏**：小爱说「用电视看 XX / 电视暂停 / 停止投屏」由语音桥独占处理，调用部署侧的播放器后端（`/api/voice/cast`、`/api/dlna/control`）完成搜索选片、DLNA 投屏与暂停/继续/停止，不再被点歌、歌单或 LLM 兜底抢走。
+
+- 新模块 `tv_player.py`：口令解析（`用电视/在电视上/投屏到客厅电视 + 播放/看/放/直推`，`原画/直推` 表示不转码）与后端 HTTP 调用；请求把触发音箱的 `speaker`（HA 实体 id）带给后端，供按「音箱 → 绿联账号」绑定决定续播进度与回写账号；每次命中发 `xiaomi_voice_bridge_tv_result` 事件；不发 TTS。
+- `music_player.py`：事件监听器在停止/家电/歌单之前先交给 `tv_player`；`play` 服务把 `tv` 路由视为已由监听器处理，不点歌；`ai_music.classify_command` 新增 `tv` 路由（排在播放控制之前）。
+- `__init__.py`：`DEFAULT_CONFIG` 新增 `tv_cast_enabled / tv_cast_base / tv_device / tv_cast_keywords / tv_cast_timeout_sec`；`tv_cast_base` 默认留空，仓库不写内网地址——未配置时该功能整体不生效（口令照旧走原路由）。
+- 启用：在 HA 配置根的私有文件 `xiaomi_voice_bridge_site.json` 写 `{"tv_cast_base": "http://<nas>:18098"}`（`site_config.local_config()` 读取；配置条目的同名字段优先），并保证后端提供 `/api/voice/cast`、`/api/dlna/control`。
+- 边界：不带电视关键词的 `播放 XX` 仍走点歌；`打开电视/关闭电视/电视音量` 留给家电接管或小爱原生；「停止电视播放」按投屏停止处理，「停止电视」不接管。
+
 Incident notes and release history for Xiaomi Voice Bridge. The README keeps
 the install/usage surface; the "why" lives here.
 

@@ -198,9 +198,10 @@ def _norm(value):
 
 
 def classify_command(command, cfg):
-    """Classify an utterance. Returns 'control' | 'song' | 'blacklist' | 'llm'.
+    """Classify an utterance. Returns 'tv' | 'control' | 'song' | 'blacklist' | 'llm'.
 
-    Pure function: no I/O, safe to unit-test. 'control' also covers stop
+    Pure function: no I/O, safe to unit-test. 'tv' (1.10.0) is a TV-cast/control
+    utterance owned by the event listener (tv_player). 'control' also covers stop
     phrases, which the event listener owns. The whitelist forces 'llm' before
     the song check; the blacklist keeps the bridge quiet after it. When both
     hit, ``llm_keyword_priority`` decides.
@@ -216,6 +217,12 @@ def classify_command(command, cfg):
     if not cmd:
         return "none"
     cfg = cfg or {}
+
+    # 0) 电视语音投屏（1.10.0）：明确的大屏播放/控制口令由事件监听器独占处理，
+    #    避免「用电视看 XX」「停止投屏」被当成歌名或 LLM 闲聊。
+    from . import tv_player
+    if tv_player.is_tv_command(cmd, cfg):
+        return "tv"
 
     # 1) 播放控制 / 停止 -- 事件监听器已经处理，黑白名单都不能劫持
     from . import playlist_player

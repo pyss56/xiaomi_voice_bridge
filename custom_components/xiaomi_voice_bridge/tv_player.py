@@ -1,0 +1,263 @@
+"""电视语音投屏：把小爱口令转成 NAS 播放器后端的 DLNA 投屏/控制请求。
+
+设计要点（1.10.0）：
+- 只认「带大屏意图」的句子：含电视关键词（默认 电视/投屏/大屏）+ 播放类动词
+  或明确控制词（暂停/继续/停止投屏），避免和点歌「播放 XX」抢指令；
+- 实际搜索片库、选剧集/集数、SSDP 找电视、下发 SOAP 全部在后端
+  `/api/voice/cast` 与 `/api/dlna/control` 完成，本模块只做口令解析 + HTTP 调用，
+  从而复用同一条转码/字幕烧录/续播链路；
+- 请求带上触发音箱的实体 id（``speaker``），后端据此按「音箱 → 绿联账号」绑定
+  决定续播进度与回写账号；
+- 后端地址 ``tv_cast_base`` 不写死在仓库里：优先取配置条目的 ``tv_cast_base``，
+  其次取 HA 配置根私有文件 ``xiaomi_voice_bridge_site.json`` 的同名字段；
+  两者都没有时本功能整体不启用（口令照旧走点歌/LLM，不会误拦）；
+- 每个命中口令产生 `xiaomi_voice_bridge_tv_result` 事件（ok/command/parsed/detail），
+  方便自动化感知投屏结果或排障；
+- 不发 TTS：电视画面本身就是反馈，避免抢占正在播放的小爱音乐。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+
+_LOGGER = logging.getLogger(__name__)
+
+DEFAULT_KEYWORDS = ("电视", "投屏", "大屏")
+DEFAULT_TIMEOUT = 45.0
+
+# 开头的「用电视/在客厅电视上 + 播放/看/放…」组合，匹配后剥掉，剩下片名。
+_LEAD_TV_RE = re.compile(
+    r"^(?:(?:请|帮我|帮忙|给我|我想|我要|麻烦)\s*)*"
+    r"(?:(?:把|将)\s*)?"
+    r"(?:"
+    r"(?:用|在|通过|打开|开启)?\s*(?:客厅的?|卧室的?|房间的?|家里的?)?\s*"
+    r"(?:电视机|电视|大屏)\s*(?:上|里|上面)?\s*(?:继续|接着)?\s*(?:播放|放|看|播|直推)?"
+    r"|"
+    r"(?:用|通过)?\s*(?:投屏|推送|投放)\s*"
+    r"(?:(?:到|至|去|在)\s*(?:客厅的?|卧室的?|房间的?|家里的?)?\s*"
+    r"(?:电视机|电视|大屏)(?:上|里|上面)?\s*)?"
+    r"(?:播放|放|看)?"
+    r")\s*"
+)
+
+# 片名 + 「投屏到客厅电视」「用电视看」这类后置方向/动作短语。
+_TAIL_TV_RE = re.compile(
+    r"\s*(?:投屏|播放|推送|投放|投|放|看)?\s*(?:到|至|去|在|用)?\s*"
+    r"(?:客厅的?|卧室的?|房间的?|家里的?)?\s*(?:电视机|电视|大屏)(?:上|里|上面)?\s*(?:播放|放|看|播)?\s*$"
+)
+
+_TAIL_PUNCT_RE = re.compile(r"[，,。.!！?？吧呀啊哦呢\s]+$")
+_POLITE_RE = re.compile(r"^(?:请|帮我|帮忙|帮我一下|给我|我想|我要|麻烦)\s*")
+
+_CONTROL_WORDS = ("暂停", "停一下", "继续", "接着", "恢复",
+                  "停止", "停掉", "关掉", "关闭", "退出", "结束")
+_POWER_ONLY = ("打开电视", "开启电视", "关闭电视", "关掉电视", "关机", "开机",
+               "电视音量", "调音量", "静音", "换台", "信号源", "输入源", "遥控器")
+_PLAY_VERBS = ("播放", "看", "放", "播", "投屏", "推送", "投放", "直推", "推到", "投到")
+
+
+def _site_value(key) -> str:
+    """部署侧私有配置（HA 配置根 xiaomi_voice_bridge_site.json）里的站点级覆盖值。"""
+    try:
+        from .site_config import local_config
+        return str((local_config() or {}).get(key) or "").strip()
+    except Exception:  # noqa: BLE001 - 私有文件缺失/损坏不该影响语音主流程
+        return ""
+
+
+def base_url(cfg=None) -> str:
+    """后端地址：配置条目优先，其次站点私有配置；空串 = 未配置。"""
+    base = str((cfg or {}).get("tv_cast_base") or "").strip()
+    if not base:
+        base = _site_value("tv_cast_base")
+    return base.rstrip("/")
+
+
+def enabled(cfg) -> bool:
+    """总开关开着 **且** 配了后端地址才算启用（未配置时完全不拦语音口令）。"""
+    return bool((cfg or {}).get("tv_cast_enabled", True)) and bool(base_url(cfg))
+
+
+def _keywords(cfg):
+    raw = str((cfg or {}).get("tv_cast_keywords") or "").replace("，", ",")
+    ks = tuple(k.strip() for k in raw.split(",") if k.strip())
+    return ks or DEFAULT_KEYWORDS
+
+
+def _leftover(cmd, kws):
+    """去掉电视参考词/控制词/虚词后剩余的文本；空 = 纯控制句，有内容 = 片名。"""
+    s = cmd
+    for k in sorted(kws, key=len, reverse=True):
+        s = s.replace(k, "")
+    for w in ("暂停", "停一下", "继续", "接着", "恢复", "播放", "投屏", "推送",
+              "投放", "停止", "停掉", "关掉", "关闭", "退出", "结束", "一下",
+              "请", "帮我", "帮忙", "把", "将", "用", "在", "通过",
+              "打开", "开启", "放", "看", "播", "上", "里", "吧"):
+        s = s.replace(w, "")
+    return re.sub(r"[，,。.!！?？\s]", "", s)
+
+
+def _control_action(cmd, kws):
+    """识别纯控制句；返回 'pause'|'resume'|'stop'|None。"""
+    is_ref = any(k in cmd for k in kws) or "投屏" in cmd or "推送" in cmd
+    if not is_ref:
+        return None
+    # 纯开关电视/音量/信号源留给家电接管或小爱原生；但「打开电视看xx」含播放词仍走投屏
+    if any(p in cmd for p in _POWER_ONLY):
+        if not any(v in cmd for v in ("看", "播放", "放", "播", "投屏", "推送")):
+            return None
+    left = _leftover(cmd, kws)
+    if any(w in cmd for w in ("暂停", "停一下")):
+        return "pause" if left == "" else None
+    if any(w in cmd for w in ("继续", "接着", "恢复")):
+        return "resume" if left == "" else None
+    if any(w in cmd for w in ("停止", "停掉", "关掉", "关闭", "退出", "结束")):
+        # 「关闭电视/停止电视」不抢，只接管投屏/电视播放的停止
+        if left == "" and (any(w in cmd for w in ("投屏", "推送"))
+                           or re.search(r"电视.*(?:播放|投屏)", cmd)):
+            return "stop"
+        return None
+    return None
+
+
+def parse_command(command, cfg=None):
+    """解析口令 → {'action':'play','query':片名,'transcode':bool} / {'action':'pause'|...} / None。"""
+    cmd = re.sub(r"\s+", " ", str(command or "").strip())
+    cmd = _TAIL_PUNCT_RE.sub("", cmd).strip()
+    if not cmd:
+        return None
+    kws = _keywords(cfg)
+    is_ref = any(k in cmd for k in kws) or "投屏" in cmd or "推送" in cmd
+    if not is_ref:
+        return None
+    ctrl = _control_action(cmd, kws)
+    if ctrl is not None:
+        return {"action": ctrl}
+    # 含停止/关闭类词但不是合法投屏停止句（如「停止电视播放」「关闭电视」）：
+    # 整句不接管，交回家电/小爱原生，绝不能把「停止播放」当片名去投屏。
+    if any(w in cmd for w in ("停止", "停掉", "关闭", "关掉", "退出", "结束")):
+        return None
+    if not any(v in cmd for v in _PLAY_VERBS):
+        return None
+
+    original = ("原画" in cmd) or ("直推" in cmd)
+    work = re.sub(r"(?:原画|直推|直接播放|不转码|转码)", "", cmd)
+    work = work.strip()
+    work = _POLITE_RE.sub("", work).strip()
+    work = re.sub(r"^(?:把|将)\s*", "", work).strip()
+    work = _LEAD_TV_RE.sub("", work, count=1).strip()
+    work = _POLITE_RE.sub("", work).strip()
+    work = re.sub(r"^(?:一下|下)\s*", "", work).strip()
+    work, tail_hits = _TAIL_TV_RE.subn("", work)
+    work = work.strip()
+    if tail_hits:
+        work = re.sub(r"^(?:播放|放|看|播)(?:一下)?\s*", "", work).strip()
+    # 去掉片名两侧引号/书名号与尾部语气词
+    work = re.sub(r"^[《「“\"']+|[》」”\"']+$", "", work).strip()
+    work = _TAIL_PUNCT_RE.sub("", work).strip()
+    work = re.sub(r"\s+", " ", work)
+    # 兜底：还有残留的引导词（如「在电视上播放」拆完后的空格形式）
+    more = _LEAD_TV_RE.sub("", work, count=1).strip()
+    if more and more != work:
+        work = _TAIL_PUNCT_RE.sub("", more).strip()
+    if not work or len(work) > 60:
+        return None
+    return {"action": "play", "query": work, "transcode": not original}
+
+
+def is_tv_command(command, cfg=None) -> bool:
+    if not enabled(cfg):
+        return False
+    return parse_command(command, cfg) is not None
+
+
+async def _post_json(session, url, payload, timeout):
+    async with session.post(url, json=payload, timeout=timeout) as resp:
+        try:
+            data = await resp.json(content_type=None)
+        except Exception:
+            data = {"ok": False, "error": "HTTP %s 非 JSON 响应" % resp.status}
+        if not isinstance(data, dict):
+            data = {"ok": False, "error": "响应格式异常"}
+        return resp.status, data
+
+
+def _fire_result(hass, ok, command, speaker, parsed, detail, data):
+    try:
+        hass.bus.async_fire("xiaomi_voice_bridge_tv_result", {
+            "ok": ok,
+            "command": command,
+            "speaker": speaker or "",
+            "parsed": parsed,
+            "detail": detail,
+            "response": data,
+            "timestamp": time.time(),
+        })
+    except Exception:  # noqa: BLE001 - 事件总线异常不该影响语音监听
+        pass
+
+
+async def handle_command(hass, command, speaker, cfg=None):
+    """若命中电视投屏/控制口令，调用后端并返回 True（调用方应停止后续分流）。"""
+    if not enabled(cfg):
+        return False
+    parsed = parse_command(command, cfg)
+    if not parsed:
+        return False
+    # 延迟导入：模块顶层只依赖标准库，离线单测（无 homeassistant/aiohttp）也能 import。
+    from aiohttp import ClientTimeout
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    cfg = cfg or {}
+    base = base_url(cfg)
+    try:
+        timeout = ClientTimeout(total=float(cfg.get("tv_cast_timeout_sec") or DEFAULT_TIMEOUT))
+    except (TypeError, ValueError):
+        timeout = ClientTimeout(total=DEFAULT_TIMEOUT)
+    device = str(cfg.get("tv_device") or "").strip()
+    session = async_get_clientsession(hass)
+    action = parsed.get("action")
+    ok = False
+    detail = ""
+    data = {}
+    try:
+        if action == "play":
+            payload = {"query": parsed["query"], "transcode": bool(parsed.get("transcode", True))}
+            if device:
+                payload["device"] = device
+            if speaker:
+                payload["speaker"] = str(speaker)
+            _status, data = await _post_json(session, base + "/api/voice/cast", payload, timeout)
+            ok = bool(data.get("ok"))
+            detail = str(data.get("display") or data.get("title") or "")
+            if ok:
+                _LOGGER.info(
+                    "tv_player cast ok: %r -> %s on %s (item=%s transcode=%s subtitle=%s)",
+                    command, detail, (data.get("device") or {}).get("name"),
+                    data.get("itemId"), data.get("transcode"), data.get("subtitle"))
+            else:
+                detail = str(data.get("error") or data)
+                _LOGGER.warning("tv_player cast failed: %r -> %s", command, detail)
+        else:
+            payload = {"action": action}
+            if device:
+                payload["device"] = device
+            if speaker:
+                payload["speaker"] = str(speaker)
+            _status, data = await _post_json(session, base + "/api/dlna/control", payload, timeout)
+            ok = bool(data.get("ok"))
+            detail = action if ok else str(data.get("error") or data)
+            if ok:
+                _LOGGER.info("tv_player control ok: %r -> %s", command, action)
+            else:
+                _LOGGER.warning("tv_player control failed: %r -> %s", command, detail)
+    except asyncio.TimeoutError:
+        detail = "请求 NAS 投屏接口超时"
+        _LOGGER.warning("tv_player timeout: %r", command)
+    except Exception as err:  # noqa: BLE001 - 语音监听器不能被投屏失败拖垮
+        detail = str(err)
+        _LOGGER.error("tv_player request failed: %r -> %s", command, err)
+    _fire_result(hass, ok, command, speaker, parsed, detail, data)
+    return True

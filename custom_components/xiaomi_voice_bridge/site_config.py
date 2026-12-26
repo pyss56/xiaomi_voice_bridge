@@ -56,6 +56,15 @@ def _local():
     return _LOCAL_MODULE
 
 
+def local_config():
+    """部署侧私有配置（``xiaomi_voice_bridge_site.json``）的只读副本；缺失或损坏时返回 {}。
+
+    1.10.0 起电视语音投屏的 ``tv_cast_base`` 也放在这里：公网仓库不写内网地址，
+    站点在 HA 配置根补一行 ``{"tv_cast_base": "http://<nas>:18098"}`` 即可启用。
+    """
+    return _local() or {}
+
+
 def _entry(hass):
     """取那唯一一个条目的配置（data 与 options 合并）。
 

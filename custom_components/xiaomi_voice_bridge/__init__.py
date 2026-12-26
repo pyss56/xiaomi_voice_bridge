@@ -89,6 +89,14 @@ DEFAULT_CONFIG = {
     "appliance_mode": "passthrough",  # passthrough=放行闭嘴 | takeover=音桥接管
     "appliance_entities": [],       # 允许控制的 HA 实体 id 列表
     "appliance_index": "",          # 每实体别名/类型/程序的 JSON（config_flow 生成）
+    # ---- 电视语音投屏（1.10.0）：调用 NAS 播放器后端的 /api/voice/cast、/api/dlna/control ----
+    # tv_cast_base 留空：内网地址不入库，部署侧在 xiaomi_voice_bridge_site.json
+    # 写一行 {"tv_cast_base": "http://<nas>:18098"} 即可启用；未配置时投屏分支不生效。
+    "tv_cast_enabled": True,        # 电视投屏语音分支总开关（还需配了 tv_cast_base 才生效）
+    "tv_cast_base": "",             # 播放器后端地址，如 http://<nas>:18098（可被站点私有配置覆盖）
+    "tv_device": "",                # 指定投屏设备名子串；空 = 自动挑电视类设备
+    "tv_cast_keywords": "电视,投屏,大屏",       # 触发大屏意图的设备词
+    "tv_cast_timeout_sec": 45.0,    # 搜索 + SSDP + SOAP 总超时
     # ---- 接管加固（借鉴 TrackFerry，1.9.3）----
     # 与静音无关（音桥刻意不碰音量，见 quiet.py）；只做二次停止与归属校验。
     "double_stop_on_takeover": "on",  # on | off — 推流前 stop→间隔→stop，防小爱原生歌单续播
