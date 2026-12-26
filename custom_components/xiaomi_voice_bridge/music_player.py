@@ -31,7 +31,9 @@ from . import (
     DEFAULT_AUDIO_ID,
     MINA_BASE,
     PLAY_DEDUP_SEC,
+    STOP_SETTLE_SEC,
     USER_AGENT,
+    _cfg_on,
     _cookies,
     _get_config,
     _match_voice_command,
@@ -612,8 +614,29 @@ async def async_handle_stop_command(hass, command, speaker):
         return False
 
 
+async def _stop_twice(session, cloud, device_id, settle=None):
+    """两次 stop + 间隔（TrackFerry takeover.go step 2）。
+
+    单次 stop 后小爱原生歌单可能续播并顶掉随后推入的流；间隔约 600ms 再 stop
+    一次，让播放器在推流前保持清空。走 _ubus 串行队列，不会与 TTS/推流并发打架。
+    """
+    if settle is None:
+        settle = STOP_SETTLE_SEC
+    try:
+        await _ubus_play_operation(session, cloud, device_id, "stop")
+    except Exception as err:
+        _LOGGER.debug("xiaomi_voice_bridge stop#1 failed: %s", err)
+    if settle > 0:
+        await asyncio.sleep(settle)
+    try:
+        return await _ubus_play_operation(session, cloud, device_id, "stop")
+    except Exception as err:
+        _LOGGER.debug("xiaomi_voice_bridge stop#2 failed: %s", err)
+        return False
+
+
 async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
-                    announce=True, announcement=None):
+                    announce=True, announcement=None, takeover=False):
     """Push a single song {id,title,artist} to a speaker via ubus.
 
     Shared by the point-song service and the playlist queue. Returns True if
@@ -683,6 +706,16 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
         },
         "play_behavior": "REPLACE_ALL",
     }
+    # 接管加固：新一轮播放（点歌 / 新歌单首曲 / LLM 首曲）推流前二次停止，
+    # 防止小爱原生歌单在单次 stop 后续播顶掉本插件的流。自动续播不重复停止。
+    if takeover and _cfg_on(cfg, "double_stop_on_takeover"):
+        try:
+            settle = float(cfg.get("stop_settle_sec", STOP_SETTLE_SEC))
+        except (TypeError, ValueError):
+            settle = STOP_SETTLE_SEC
+        await _stop_twice(session, cloud, device_id, max(0.0, settle))
+
+    store = hass.data.setdefault(DOMAIN, {})
     message = {"startaudioid": audio_id, "music": json.dumps(music, ensure_ascii=False)}
     rdt = await _ubus(session, cloud, device_id, "player_play_music", "mediaplayer", message)
     ok = _dev_ok(rdt)
@@ -692,6 +725,9 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
         (rdt or {}).get("code"), ((rdt or {}).get("data") or {}).get("code"), ok,
     )
     if ok:
+        # 记下本次真正送出的 audio_id 与接口，供归属校验区分「我的流 / 小爱自己的播放」。
+        store.setdefault("_last_audio_id", {})[device_id] = str(audio_id)
+        store.setdefault("_last_play_api", {})[device_id] = "music"
         return True
     # songloft's last resort: plain player_play_url, bypassing the music API
     # (no audioID, no lyrics). Some firmwares accept player_play_music with
@@ -707,6 +743,9 @@ async def push_song(hass, session, cfg, cloud, device_id, speaker, song,
         "xiaomi_voice_bridge: player_play_url %r ok=%s code=%s data.code=%s",
         title, ok2, (rdt2 or {}).get("code"), ((rdt2 or {}).get("data") or {}).get("code"),
     )
+    if ok2:
+        # player_play_url 不带 audio_id，无法做归属校验；标记接口让 guard 自动跳过。
+        store.setdefault("_last_play_api", {})[device_id] = "url"
     return ok2
 
 
@@ -1005,7 +1044,7 @@ async def async_setup(hass):
         from . import playlist_player
         await playlist_player.stop_queue(hass, speaker)
         song = {"id": song_id, "title": title, "artist": artist}
-        ok = await push_song(hass, session, cfg, cloud, device_id, speaker, song)
+        ok = await push_song(hass, session, cfg, cloud, device_id, speaker, song, takeover=True)
         if ok:
             playlist_player.start_single_queue(hass, speaker, song)
 

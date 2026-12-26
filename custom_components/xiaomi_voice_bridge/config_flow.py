@@ -487,6 +487,27 @@ def _schema(hass, current, playlist_options=None):
             vol.All(vol.Coerce(int), vol.Range(min=32, max=320)),
         vol.Optional("tts_char_sec", default=float(current.get("tts_char_sec", DEFAULT_CONFIG["tts_char_sec"]))): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=0.5)),
         vol.Optional("tts_tail_sec", default=float(current.get("tts_tail_sec", DEFAULT_CONFIG["tts_tail_sec"]))): vol.All(vol.Coerce(float), vol.Range(min=0, max=3)),
+        # 接管加固（仅二次停止 + 归属校验；音桥刻意不碰音量）
+        vol.Optional("double_stop_on_takeover", default=current.get("double_stop_on_takeover", DEFAULT_CONFIG["double_stop_on_takeover"])):
+            selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        {"value": "on", "label": "推流前二次停止（防小爱歌单续播）"},
+                        {"value": "off", "label": "仅停止一次"},
+                    ], mode="dropdown",
+                )
+            ),
+        vol.Optional("ownership_guard", default=current.get("ownership_guard", DEFAULT_CONFIG["ownership_guard"])):
+            selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        {"value": "on", "label": "检测被抢占并自动重推"},
+                        {"value": "off", "label": "关闭抢占重推"},
+                    ], mode="dropdown",
+                )
+            ),
+        vol.Optional("stop_settle_sec", default=float(current.get("stop_settle_sec", DEFAULT_CONFIG["stop_settle_sec"]))):
+            vol.All(vol.Coerce(float), vol.Range(min=0, max=3)),
     })
 
 

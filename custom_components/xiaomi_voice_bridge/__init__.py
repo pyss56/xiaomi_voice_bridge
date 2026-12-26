@@ -89,6 +89,11 @@ DEFAULT_CONFIG = {
     "appliance_mode": "passthrough",  # passthrough=放行闭嘴 | takeover=音桥接管
     "appliance_entities": [],       # 允许控制的 HA 实体 id 列表
     "appliance_index": "",          # 每实体别名/类型/程序的 JSON（config_flow 生成）
+    # ---- 接管加固（借鉴 TrackFerry，1.9.3）----
+    # 与静音无关（音桥刻意不碰音量，见 quiet.py）；只做二次停止与归属校验。
+    "double_stop_on_takeover": "on",  # on | off — 推流前 stop→间隔→stop，防小爱原生歌单续播
+    "ownership_guard": "on",          # on | off — 检测到被抢占（外源播放）时重停重推
+    "stop_settle_sec": 0.6,           # 两次 stop 之间的间隔秒数
 }
 WWW_DIR = "/config/www/xiaomi"
 DEFAULT_AUDIO_ID = "1732418460076477549"
@@ -107,6 +112,26 @@ CONV_MAX_AGE_SEC = 20
 # or a duplicated cloud record) is handled once. Kept short so "下一首" said twice
 # on purpose still works; per-queue debounce covers the rapid-fire case.
 CMD_DEDUP_SEC = 2.0
+
+# 接管加固常量（TrackFerry: Settle 600ms, Guard 8s）。
+STOP_SETTLE_SEC = 0.6
+GUARD_SEC = 8.0
+FOREIGN_THRESHOLD = 2       # 连续多少次「外源播放」才判定被抢占
+FOREIGN_REPUSH_MAX = 2      # 守护窗口内最多重推次数
+# 旧机型（如小爱音箱 HD / M01）不暴露 conversation API，需走 mibrain/nlp_result_get。
+MINA_CONVERSATION_MODELS = frozenset({"M01"})
+
+
+class _ConversationFetchError(Exception):
+    """读取小爱对话失败（鉴权 / 网络 / 协议），与「无新口令」严格区分。"""
+
+
+def _cfg_on(cfg, key, default=True):
+    """读取 on/off 配置项；缺省视为默认。"""
+    val = (cfg or {}).get(key)
+    if val is None or val == "":
+        return default
+    return str(val).lower() not in ("off", "false", "0", "no")
 
 
 STORAGE_KEY = "xiaomi_voice_bridge_state"
@@ -345,32 +370,120 @@ async def _fetch_latest_conv(session, cloud, hardware, device_id):
     caller can consume every record it has not seen yet instead of only the newest
     one. The API returns records newest first; `timestamp` is an upper bound, so
     passing the current time plus a generous `limit` is the only way to get them.
+
+    Raises _ConversationFetchError on HTTP / auth / protocol failure so the poller
+    never mistakes a broken token for "no new commands" (TrackFerry distinction).
     """
     now = int(time.time() * 1000)
     url = (
         "https://userprofile.mina.mi.com/device_profile/v2/conversation"
         f"?source=dialogu&hardware={hardware}&timestamp={now}&limit={CONV_LIMIT}"
     )
-    async with session.get(url, headers={
-        "User-Agent": USER_AGENT,
-        "Cookie": await _cookies(cloud) + f"; deviceId={device_id}",
-    }, timeout=15) as r:
-        txt = await r.text()
-    rdt = json.loads(txt)
-    if isinstance(rdt, str):
-        rdt = json.loads(rdt)
-    dat = rdt.get("data") or {}
-    if isinstance(dat, str):
-        dat = json.loads(dat)
-    recs = dat.get("records") or []
+    try:
+        async with session.get(url, headers={
+            "User-Agent": USER_AGENT,
+            "Cookie": await _cookies(cloud) + f"; deviceId={device_id}",
+        }, timeout=15) as r:
+            txt = await r.text()
+            status = r.status
+    except Exception as err:
+        raise _ConversationFetchError(f"conversation HTTP error: {err}") from err
+    if status in (401, 403):
+        raise _ConversationFetchError(f"conversation auth failed (HTTP {status})")
+    if status >= 400:
+        raise _ConversationFetchError(f"conversation HTTP {status}")
+    try:
+        rdt = json.loads(txt)
+        if isinstance(rdt, str):
+            rdt = json.loads(rdt)
+        if not isinstance(rdt, dict):
+            raise ValueError("conversation root not an object")
+        code = rdt.get("code")
+        if code not in (None, 0, "0"):
+            raise _ConversationFetchError(f"conversation API code={code} msg={rdt.get('message')}")
+        dat = rdt.get("data") or {}
+        if isinstance(dat, str):
+            dat = json.loads(dat)
+        recs = dat.get("records") or []
+        out = []
+        for top in recs:
+            rec_time = top.get("time")
+            query = (top.get("query") or "").strip()
+            if not rec_time or not query:
+                continue
+            out.append({"query": query, "time": rec_time, "requestId": top.get("requestId")})
+        out.sort(key=lambda rec: int(rec["time"]))
+        return out
+    except _ConversationFetchError:
+        raise
+    except Exception as err:
+        raise _ConversationFetchError(f"conversation parse failed: {err}") from err
+
+
+async def _fetch_conversations_mina(session, cloud, device_id):
+    """读取旧机型（M01）最近口令：mibrain/nlp_result_get ubus。
+
+    与 TrackFerry conversations_mina.go / songloft getLatestAskByUbus 一致。
+    返回 {"query", "time", "requestId"}（旧→新）；失败抛 _ConversationFetchError，
+    绝不伪装成空列表。
+    """
+    from .music_player import _post_mina, _rid
+    body = urllib.parse.urlencode({
+        "deviceId": device_id,
+        "method": "nlp_result_get",
+        "path": "mibrain",
+        "message": "{}",
+        "requestId": _rid(),
+    })
+    try:
+        rdt = json.loads(await _post_mina(session, "/remote/ubus", body, cloud))
+    except Exception as err:
+        raise _ConversationFetchError(f"nlp_result_get failed: {err}") from err
+    data = rdt.get("data") or {}
+    if rdt.get("code") != 0 or data.get("code") not in (None, 0, "0"):
+        raise _ConversationFetchError(
+            f"nlp_result_get code={rdt.get('code')} data.code={data.get('code')}")
+    info = data.get("info")
+    if isinstance(info, str):
+        try:
+            info = json.loads(info) if info.strip() else {}
+        except Exception as err:
+            raise _ConversationFetchError(f"nlp_result_get bad info: {err}") from err
+    if not isinstance(info, dict):
+        return []
     out = []
-    for top in recs:
-        rec_time = top.get("time")
-        query = (top.get("query") or "").strip()
-        if not rec_time or not query:
+    for item in info.get("result") or []:
+        raw = item.get("nlp") if isinstance(item, dict) else None
+        if isinstance(raw, str):
+            raw = raw.strip()
+            if raw and raw != "null":
+                try:
+                    nlp = json.loads(raw)
+                except Exception:
+                    continue  # 跳过单条脏数据，不拖垮整批
+            else:
+                continue
+        elif isinstance(raw, dict):
+            nlp = raw
+        else:
             continue
-        out.append({"query": query, "time": rec_time, "requestId": top.get("requestId")})
-    out.sort(key=lambda rec: int(rec["time"]))
+        if not isinstance(nlp, dict):
+            continue
+        meta = nlp.get("meta") or {}
+        try:
+            ts = int(meta.get("timestamp"))
+        except (TypeError, ValueError):
+            continue
+        query = ""
+        for a in ((nlp.get("response") or {}).get("answer") or []):
+            if not isinstance(a, dict):
+                continue
+            query = (a.get("question") or (a.get("intention") or {}).get("query") or "").strip()
+            if query:
+                break
+        if ts > 0 and query:
+            out.append({"query": query, "time": ts, "requestId": meta.get("request_id")})
+    out.sort(key=lambda rec: rec["time"])
     return out
 
 
@@ -407,7 +520,16 @@ async def _conversation_poller(hass):
                     ent = ents.get(speaker)
                     dev = getattr(ent, "xiaoai_device", None) or {}
                     hardware = dev.get("hardware", "") if isinstance(dev, dict) else ""
-                    recs = await _fetch_latest_conv(session, cloud, hardware, device_id)
+                    try:
+                        if str(hardware).strip().upper() in MINA_CONVERSATION_MODELS:
+                            recs = await _fetch_conversations_mina(session, cloud, device_id)
+                        else:
+                            recs = await _fetch_latest_conv(session, cloud, hardware, device_id)
+                    except _ConversationFetchError as err:
+                        # 鉴权/网络/协议失败绝不当成「无新口令」静默吞掉，
+                        # 用 warning 暴露 token 过期，且保持水位不动。
+                        _LOGGER.warning("xiaomi_voice_bridge poll %s conversation error: %s", speaker, err)
+                        continue
                     if not recs:
                         continue
                     last = seen.get(device_id)

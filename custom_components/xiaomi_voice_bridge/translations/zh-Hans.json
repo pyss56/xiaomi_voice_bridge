@@ -27,7 +27,10 @@
           "playlist_aliases": "歌单别名（格式：别名=歌单名,逗号分隔，如 走快跑=抖快榜）",
           "tts_char_sec": "TTS 每字秒数",
           "tts_tail_sec": "TTS 尾部等待秒数",
-          "stream_bitrate": "音频码率"
+          "stream_bitrate": "音频码率",
+          "double_stop_on_takeover": "推流前二次停止（防小爱原生歌单续播）",
+          "ownership_guard": "检测被抢占并自动重推",
+          "stop_settle_sec": "两次停止之间的间隔秒数"
         }
       },
       "llm": {
@@ -94,7 +97,10 @@
           "playlist_aliases": "歌单别名（格式：别名=歌单名,逗号分隔，如 走快跑=抖快榜）",
           "tts_char_sec": "TTS 每字秒数",
           "tts_tail_sec": "TTS 尾部等待秒数",
-          "stream_bitrate": "音频码率"
+          "stream_bitrate": "音频码率",
+          "double_stop_on_takeover": "推流前二次停止（防小爱原生歌单续播）",
+          "ownership_guard": "检测被抢占并自动重推",
+          "stop_settle_sec": "两次停止之间的间隔秒数"
         }
       },
       "llm": {

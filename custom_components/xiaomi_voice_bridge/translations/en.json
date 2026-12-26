@@ -27,7 +27,10 @@
           "playlist_aliases": "Playlist aliases (format: alias=playlist,comma-separated, e.g. 走快跑=抖快榜)",
           "tts_char_sec": "TTS seconds per character",
           "tts_tail_sec": "TTS tail wait seconds",
-          "stream_bitrate": "Stream bitrate"
+          "stream_bitrate": "Stream bitrate",
+          "double_stop_on_takeover": "Double stop before playback (prevent Xiaoai playlist resuming)",
+          "ownership_guard": "Detect stream hijack and re-push",
+          "stop_settle_sec": "Settle seconds between the two stop calls"
         }
       },
       "llm": {
@@ -93,7 +96,10 @@
           "playlist_aliases": "Playlist aliases (format: alias=playlist,comma-separated, e.g. 走快跑=抖快榜)",
           "tts_char_sec": "TTS seconds per character",
           "tts_tail_sec": "TTS tail wait seconds",
-          "stream_bitrate": "Stream bitrate"
+          "stream_bitrate": "Stream bitrate",
+          "double_stop_on_takeover": "Double stop before playback (prevent Xiaoai playlist resuming)",
+          "ownership_guard": "Detect stream hijack and re-push",
+          "stop_settle_sec": "Settle seconds between the two stop calls"
         }
       },
       "llm": {

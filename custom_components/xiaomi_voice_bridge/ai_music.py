@@ -690,7 +690,7 @@ async def handle_llm_music(hass, command, speaker, cfg):
     await playlist_player.stop_queue(hass, speaker)
     ok = await push_song(
         hass, session, announce_cfg, cloud, device_id, speaker, first,
-        announce=True, announcement=reply,
+        announce=True, announcement=reply, takeover=True,
     )
     if not ok:
         await asyncio.sleep(1.0)

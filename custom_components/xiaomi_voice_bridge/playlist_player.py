@@ -17,10 +17,23 @@ import urllib.parse
 
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from . import _LOGGER, DOMAIN, _get_config, _miot_credentials, _save_state
+from . import (
+    _LOGGER,
+    DOMAIN,
+    DEFAULT_AUDIO_ID,
+    FOREIGN_REPUSH_MAX,
+    FOREIGN_THRESHOLD,
+    GUARD_SEC,
+    STOP_SETTLE_SEC,
+    _cfg_on,
+    _get_config,
+    _miot_credentials,
+    _save_state,
+)
 from .music_player import (
     _post_mina,
     _rid,
+    _stop_twice,
     _tts,
     _tts_wait_seconds,
     _ubus_play_operation,
@@ -335,7 +348,11 @@ async def _ubus_play_status(session, cloud, device_id):
         duration = float(detail.get("duration", 0)) / 1000.0
     except (TypeError, ValueError):
         duration = 0.0
-    return {"status": status, "position": position, "duration": duration}
+    audio_id = detail.get("audio_id")
+    if audio_id is not None:
+        audio_id = str(audio_id)
+    return {"status": status, "position": position, "duration": duration,
+            "audio_id": audio_id}
 
 
 def _start_preload(hass, speaker):
@@ -420,6 +437,8 @@ async def _advance(hass, speaker, direction, from_voice=False):
     queue["started_at"] = time.time()
     queue["_last_pos"] = 0.0
     queue.pop("_seen_dur", None)
+    queue["_foreign_streak"] = 0
+    queue["_repush_count"] = 0
     song = _current_song(queue)
     if not song:
         return "none"
@@ -481,6 +500,23 @@ async def _device_skip(hass, speaker, direction):
     return False
 
 
+def _foreign_playback(st, hass, device_id, cfg):
+    """判定音箱正在播放「不是我们推的」内容（TrackFerry watch.go foreign）。
+
+    仅当本轮经 player_play_music 推送（其 audio_id 会回显在 play_song_detail）、
+    播放器报告播放中、且回显的 audio_id 非空又与本次送出的值不同时成立。
+    player_play_url 不带 audio_id，标记接口后由 guard 自动跳过。
+    """
+    if not _cfg_on(cfg, "ownership_guard"):
+        return False
+    store = hass.data.get(DOMAIN, {})
+    if store.get("_last_play_api", {}).get(device_id) != "music":
+        return False
+    sent = store.get("_last_audio_id", {}).get(device_id) or DEFAULT_AUDIO_ID
+    echo = st.get("audio_id")
+    return st.get("status") == 1 and bool(echo) and str(echo) != str(sent)
+
+
 async def _watch_queue(hass, speaker, generation):
     """Poll ubus playback status; auto-advance when the current song finishes."""
     try:
@@ -528,6 +564,41 @@ async def _watch_queue(hass, speaker, generation):
             elapsed = time.time() - queue.get("started_at", time.time())
             min_play = min(expected * MIN_PLAY_RATIO, MIN_PLAY_SEC) if expected > 0 else MIN_PLAY_SEC
             guarded = elapsed >= min_play  # don't trust an idle status right after start
+
+            # 归属校验（TrackFerry watch.go）：起播守护窗口内，若小爱或别的来源
+            # 抢走播放器，连续 FOREIGN_THRESHOLD 次判定为外源后二次停止并重推本曲。
+            cfg = _get_config(hass)
+            foreign = _foreign_playback(st, hass, device_id, cfg)
+            if foreign and elapsed < GUARD_SEC:
+                queue["_foreign_streak"] = queue.get("_foreign_streak", 0) + 1
+                repush = queue.get("_repush_count", 0)
+                if (queue["_foreign_streak"] >= FOREIGN_THRESHOLD
+                        and repush < FOREIGN_REPUSH_MAX and song):
+                    queue["_repush_count"] = repush + 1
+                    queue["_foreign_streak"] = 0
+                    store = hass.data.setdefault(DOMAIN, {})
+                    _LOGGER.info(
+                        "xiaomi_voice_bridge playlist %s foreign playback detected "
+                        "(echo=%s sent=%s), re-pushing #%d",
+                        speaker, st.get("audio_id"),
+                        store.get("_last_audio_id", {}).get(device_id), repush + 1,
+                    )
+                    try:
+                        settle = float(cfg.get("stop_settle_sec", STOP_SETTLE_SEC))
+                    except (TypeError, ValueError):
+                        settle = STOP_SETTLE_SEC
+                    await _stop_twice(session, cloud, device_id, max(0.0, settle))
+                    ok = await push_song(hass, session, cfg, cloud, device_id, speaker,
+                                         song, announce=False)
+                    queue["started_at"] = time.time()
+                    queue["_last_pos"] = 0.0
+                    queue.pop("_seen_dur", None)
+                    if ok:
+                        _start_watcher(hass, speaker)
+                    return
+            else:
+                queue["_foreign_streak"] = 0
+
             finished = guarded and (
                 (dur > 0 and pos >= dur - TAIL_SEC) or wrapped or (
                     status in (0, 3) and dur == 0 and pos == 0
@@ -547,6 +618,8 @@ async def _watch_queue(hass, speaker, generation):
                     queue["generation"] = queue.get("generation", 0) + 1
                     queue["started_at"] = time.time()
                     queue["_last_pos"] = 0.0
+                    queue["_foreign_streak"] = 0
+                    queue["_repush_count"] = 0
                     ok = await push_song(hass, session, _get_config(hass), cloud, device_id, speaker, song, announce=False)
                     if ok:
                         _start_watcher(hass, speaker)
@@ -654,8 +727,10 @@ async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=F
         return False
     session = async_get_clientsession(hass)
     say = announcement or f"即将播放歌单{name}"
+    queue["_foreign_streak"] = 0
+    queue["_repush_count"] = 0
     ok = await push_song(hass, session, cfg, cloud, device_id, speaker, songs[order[0]], announce=True,
-                         announcement=say)
+                         announcement=say, takeover=True)
     if not ok:
         _LOGGER.warning(
             "xiaomi_voice_bridge playlist %s: first push failed, retrying once", speaker
