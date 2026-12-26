@@ -674,6 +674,97 @@ MEDIA_CONTROL_SCHEMA = vol.Schema({
     ),
 })
 
+# 1.12.0：搜歌与播放拆开——search_songs 只读返回多条候选，play_songs 播指定曲目
+SEARCH_SONGS_SCHEMA = vol.Schema({
+    vol.Required("keyword"): cv.string,
+    vol.Optional("limit", default=20): vol.All(vol.Coerce(int), vol.Range(min=1, max=50)),
+})
+
+PLAY_SONGS_SCHEMA = vol.Schema({
+    vol.Required("speaker"): cv.string,
+    vol.Required("songs"): vol.All(cv.ensure_list, [vol.Schema({
+        vol.Required("id"): cv.string,
+        vol.Optional("title", default=""): cv.string,
+        vol.Optional("artist", default=""): cv.string,
+    })]),
+    vol.Optional("name", default="搜索结果"): cv.string,
+    vol.Optional("mode"): vol.In(["sequential", "repeat_one", "shuffle"]),
+})
+
+
+async def _handle_search_songs(call: ServiceCall) -> dict:
+    """按关键词查询 Subsonic 曲库，返回多条候选；只读，不碰设备、不发 TTS。"""
+    from . import playlist_player as pp
+
+    cfg = _get_config(hass)
+    base = str(cfg.get("base_url") or "")
+    if not base or "example.com" in base:
+        return {"songs": [], "total": 0, "error": "subsonic_not_configured"}
+    keyword = (call.data.get("keyword") or "").strip()
+    if not keyword:
+        return {"songs": [], "total": 0, "error": "keyword_required"}
+    try:
+        limit = max(1, min(int(call.data.get("limit") or 20), 50))
+    except (TypeError, ValueError):
+        limit = 20
+    session = async_get_clientsession(hass)
+    rsp = await pp._subsonic(session, cfg, "search3", {
+        "query": keyword, "songCount": str(limit),
+    })
+    if not rsp:
+        return {"songs": [], "total": 0, "error": "subsonic_unavailable"}
+    entries = pp._as_list((rsp.get("searchResult3") or {}).get("song"))
+    out = []
+    for e in entries:
+        sid = str(e.get("id") or "")
+        if not sid or not re.fullmatch(r"[A-Za-z0-9_.:-]+", sid):
+            continue
+        try:
+            dur = float(e.get("duration") or 0)
+        except (TypeError, ValueError):
+            dur = 0
+        out.append({
+            "id": sid,
+            "title": str(e.get("title") or ""),
+            "artist": str(e.get("artist") or ""),
+            "album": str(e.get("album") or ""),
+            "duration": dur,
+        })
+        if len(out) >= limit:
+            break
+    return {"songs": out, "total": len(out), "error": ""}
+
+
+async def _handle_play_songs(call: ServiceCall) -> dict:
+    """播放用户从搜索结果里选中的一首或多首歌（顺序按传入列表）。"""
+    from . import playlist_player as pp
+
+    cfg = _get_config(hass)
+    speaker = (call.data.get("speaker") or "").strip()
+    if not speaker:
+        return {"ok": False, "error": "speaker_required"}
+    clean = []
+    for s in call.data.get("songs") or []:
+        if not isinstance(s, dict):
+            continue
+        sid = str(s.get("id") or "")
+        if not sid or not re.fullmatch(r"[A-Za-z0-9_.:-]+", sid):
+            continue
+        clean.append({
+            "id": sid,
+            "title": str(s.get("title") or "")[:200],
+            "artist": str(s.get("artist") or "")[:200],
+        })
+    if not clean:
+        return {"ok": False, "error": "songs_required"}
+    name = (call.data.get("name") or "搜索结果").strip()[:80]
+    ok = await pp.start_playlist(
+        hass, cfg, speaker, "", name, clean,
+        mode=(call.data.get("mode") or None),
+        announcement=f"即将播放{name}",
+    )
+    return {"ok": bool(ok), "count": len(clean), "error": "" if ok else "play_failed"}
+
 async def _handle_list_playlists(call: ServiceCall) -> dict:
     hass = call.hass
     """返回 Subsonic 歌单列表（id / 名称 / 曲目数），供面板下拉选择。"""
@@ -941,6 +1032,18 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             DOMAIN, "media_control", _handle_media_control,
             schema=MEDIA_CONTROL_SCHEMA,
             supports_response=SupportsResponse.OPTIONAL,
+        )
+    if not hass.services.has_service(DOMAIN, "search_songs"):
+        hass.services.async_register(
+            DOMAIN, "search_songs", _handle_search_songs,
+            schema=SEARCH_SONGS_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
+    if not hass.services.has_service(DOMAIN, "play_songs"):
+        hass.services.async_register(
+            DOMAIN, "play_songs", _handle_play_songs,
+            schema=PLAY_SONGS_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
         )
     # 洗衣机程序控制 / 家电控制由条目开关决定是否注册，见 _apply_modules。
     # appliance_enabled 关掉时 appliance_control 服务不注册，语音也不会接管。

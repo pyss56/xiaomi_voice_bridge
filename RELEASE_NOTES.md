@@ -1,3 +1,11 @@
+## 1.12.0 — 搜歌与播放拆分为独立服务
+
+布局图音箱面板需要「先搜歌看多条候选，再决定播哪一首 / 全部播放」，原来 `play` 服务内部自动挑一首且不返回结果。本次新增两个服务：
+
+- `search_songs(keyword, limit=20)`：只读查询 Subsonic `search3`，返回 `{songs:[{id,title,artist,album,duration}], total, error}`，不碰设备、不播 TTS、不影响语音点歌逻辑。
+- `play_songs(speaker, songs, name="搜索结果", mode)`：按传入的歌曲列表（单首或多首）建立队列并播放，返回 `{ok, count, error}`；复用现有队列/watch 机制，支持顺序/单曲循环/随机。
+- 两项服务均带返回值（`SupportsResponse.ONLY`），前端可用 `?return_response` 调用。
+
 ## 1.11.0 — 官方 AI tools + 长回答分段播报
 
 - 非点歌请求改走 HA 官方对话代理（LiteLLM → one-api + Device control 工具）；点歌/情绪歌单仍走直连 one-api 的 songs 路径，代理失败自动回退。

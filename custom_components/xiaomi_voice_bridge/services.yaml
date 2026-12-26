@@ -199,3 +199,54 @@ media_control:
             - stop
             - next
             - previous
+search_songs:
+  name: 搜索曲库
+  description: 按歌名/歌手查询 Subsonic 曲库并返回多条候选；只读，不碰设备、不播报。
+  fields:
+    keyword:
+      name: 关键词
+      description: 歌名、歌手或任意搜索词
+      required: true
+      selector:
+        text:
+    limit:
+      name: 最多返回条数
+      description: 默认 20，上限 50
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+play_songs:
+  name: 播放选中歌曲
+  description: 播放从搜索结果中选定的一首或多首歌（按传入顺序建队列），返回 ok / count。
+  fields:
+    speaker:
+      name: 音箱
+      description: media_player.*_play_control
+      required: true
+      selector:
+        text:
+    songs:
+      name: 歌曲列表
+      description: search_songs 返回的 songs 数组（至少含 id、title、artist）
+      required: true
+      selector:
+        object:
+    name:
+      name: 队列名称
+      description: 播报文案里使用的名称，默认「搜索结果」
+      required: false
+      selector:
+        text:
+    mode:
+      name: 播放模式
+      description: sequential / repeat_one / shuffle
+      required: false
+      selector:
+        select:
+          options:
+            - sequential
+            - repeat_one
+            - shuffle
