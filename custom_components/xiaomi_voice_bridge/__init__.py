@@ -74,6 +74,11 @@ DEFAULT_CONFIG = {
     "llm_model": "",                # 自建模式下手填；留空 = 用端点默认模型
     "llm_persona_name": "",         # 大模型自称（如 小智）；留空 = 家庭音乐助手
     "llm_timeout_sec": 8.0,
+    # 1.11.0：非点歌请求优先走 HA 官方对话代理（LiteLLM → one-api + AI tools）
+    "llm_assist_enabled": True,
+    "llm_assist_agent": "conversation.agens_flash",
+    "llm_assist_timeout_sec": 15.0,
+    "llm_reply_max_chars": 120,
     # 1.8.3：内置闭嘴词表整体开关。开=代码里的 BUILTIN_QUIET_MARKERS 生效；
     # 关=整表失效（某台设备不认其中某个词时，用户可以整体绕开）。
     "builtin_quiet_enabled": True,
@@ -583,6 +588,13 @@ async def _conversation_poller(hass):
                         await _save_state(hass)
                         _LOGGER.info("xiaomi_voice_bridge poll: new cmd %r from %s (t=%s req=%s)",
                                      q, speaker, t, rec.get("requestId"))
+                        # 新口令意味着用户打断了上一段播报：让还在分段播报的
+                        # TTS 循环立刻停掉，避免旧回复的下一段插进新对话里。
+                        try:
+                            from . import ai_music
+                            ai_music.bump_speech_token(hass, speaker)
+                        except Exception:  # noqa: BLE001 - never break the poller
+                            pass
                         # Publish every utterance as a shared event so other automations
                         # (A/C, lights, ...) can consume the same real-time source.
                         # Contract: command / speaker / device_id / timestamp.

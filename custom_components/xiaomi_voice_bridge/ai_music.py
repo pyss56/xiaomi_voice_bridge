@@ -124,10 +124,243 @@ _SEARCH_HEADERS = {
     "Accept": "text/html,application/xhtml+xml",
 }
 SEARCH_ANSWER_HINT = (
-    "下面附有刚刚联网搜索到的结果。请只依据这些结果，用一两句口语化的话回答用户；"
-    "结果里没有明确提到的就直接说暂时查不到，不要编造；"
+    "下面附有刚刚联网搜索到的结果。请只依据这些结果，用一两句口语化的话回答用户，"
+    "总共不超过 60 个字；用户问电影、电视剧时，先用一句话概括剧情故事，不要只报片名、"
+    "导演或演员；结果里没有明确提到的就直接说暂时查不到，不要编造；"
     "这条回答不要推荐歌曲，songs 必须是空数组 []。"
 )
+
+# ---- 1.11.0: 官方 AI tools（HA Assist 对话代理）---------------------------
+# 非点歌请求优先交给 HA 官方对话代理（LiteLLM 集成 → one-api → Device control
+# 工具集）。官方 tools 的“大脑”仍然可以是 one-api：LiteLLM 只是把 one-api 端点
+# 接成 conversation agent，再挂上 HA 的 AI tools。代理不可用时回退到旧的直连
+# one-api 路径，保证功能不中断。
+ASSIST_AGENT_DEFAULT = "conversation.agens_flash"
+ASSIST_TIMEOUT_SEC_DEFAULT = 15.0
+ASSIST_CONV_TTL_SEC = 600.0
+REPLY_MAX_CHARS_DEFAULT = 120
+# 小爱 TTS（xiaomi_miot.intelligent_speaker → play_text）单次文本过长会被云端
+# 截断，表现为「说一半不说了」。长回复按标点切段、逐段播报，单段控制在 32 字内。
+TTS_CHUNK_MAX_CHARS = 32
+
+_WAKE_PREFIX_RE = re.compile(r"^(?:小智|小爱|小志|小艺|小度)[，,、\s]*")
+_MUSIC_WORDS = ("歌", "音乐", "歌曲", "唱")
+_MUSIC_PHRASES = (
+    "来一首", "来首", "来点", "放一首", "放首", "放点", "来几首", "放几首",
+    "听一首", "听点", "随便放", "想听", "点歌", "听歌", "放歌", "唱歌",
+    "歌单", "专辑", "歌手", "乐队", "音乐",
+)
+_MUSIC_MOOD_WORDS = (
+    "心情", "低落", "难过", "伤心", "烦躁", "放松", "治愈", "解闷", "提神",
+    "舒缓", "陪我", "陪伴", "开心", "高兴", "无聊", "累了", "很累", "压力",
+)
+_HOME_PLACE_WORDS = (
+    "客厅", "主卧", "次卧", "书房", "厨房", "主卫", "客卫", "玄关", "餐厅",
+    "楼梯", "楼上", "储物间", "阳台", "门口", "楼道", "房间", "家里", "全屋",
+    "屋里",
+)
+_HOME_DEVICE_WORDS = (
+    "灯", "灯具", "吊灯", "台灯", "夜灯", "灯泡", "楼梯灯", "开关", "插座",
+    "空调", "洗衣机", "洗衣服", "烘干", "热水器", "冰箱", "扫地机", "扫地机器人",
+    "扫地", "窗帘", "风扇", "电扇", "加湿", "净化", "门锁", "摄像头", "传感器",
+    "温湿度", "新风", "吹风",
+)
+_HOME_ATTR_WORDS = ("温度", "湿度", "开着", "关着", "状态", "运行")
+_SELF_QUESTION_WORDS = (
+    "你是谁", "你叫什么", "你的名字", "介绍一下你", "你是干什么的",
+    "你会什么", "你能做什么", "你有什么功能",
+)
+_EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
+_SPEECH_SPLIT_RE = re.compile(r"(?<=[。！？!?；;…])|(?<=[，,、])")
+
+
+def _as_bool(value, default=True):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "false", "off", "no", "关", "否")
+    return bool(value)
+
+
+def strip_wake_word(command):
+    """Pure: drop a leading wake name (小智/小爱...) and trailing punctuation."""
+    return _WAKE_PREFIX_RE.sub("", str(command or "").strip()).strip()
+
+
+def assist_enabled(cfg):
+    return _as_bool((cfg or {}).get("llm_assist_enabled"), True)
+
+
+def assist_agent_id(cfg):
+    return str((cfg or {}).get("llm_assist_agent") or ASSIST_AGENT_DEFAULT).strip()
+
+
+def looks_like_music_request(command, cfg=None):
+    """Pure-ish: 点歌/听歌/情绪放歌 → 继续走旧的 JSON songs 路径。
+
+    其余请求（家居控制、状态查询、闲聊、知识）才交给官方对话代理/联网搜索。
+    """
+    cmd = strip_wake_word(command)
+    if not cmd:
+        return False
+    if any(w in cmd for w in _MUSIC_WORDS):
+        return True
+    if any(w in cmd for w in _MUSIC_PHRASES):
+        return True
+    if any(w in cmd for w in _MUSIC_MOOD_WORDS):
+        return True
+    if re.match(r"^(?:播放|放一首|放首|放点|放歌|来一首|来首|点歌|听歌|听一首|唱)", cmd):
+        return True
+    try:
+        matched = _match_voice_command(cmd, cfg or {})
+    except Exception:  # noqa: BLE001 - best effort
+        matched = None
+    if matched and _is_concrete_song(matched):
+        return True
+    return False
+
+
+def looks_like_home_request(command, hass=None, cfg=None):
+    """Pure-ish: 家居控制/状态查询 → 官方 Assist 代理（Device control 工具）。"""
+    cmd = strip_wake_word(command)
+    if not cmd:
+        return False
+    if any(w in cmd for w in _HOME_DEVICE_WORDS):
+        return True
+    # 「电视剧」是影视知识，不是家里的电视设备
+    if "电视" in cmd and "电视剧" not in cmd:
+        return True
+    if any(w in cmd for w in _HOME_PLACE_WORDS):
+        return True
+    if any(w in cmd for w in _HOME_ATTR_WORDS) and any(
+        w in cmd for w in ("现在", "多少度", "几度", "开着", "关着", "吗")
+    ):
+        return True
+    return False
+
+
+def looks_like_self_question(command):
+    cmd = str(command or "")
+    return any(w in cmd for w in _SELF_QUESTION_WORDS)
+
+
+def clean_spoken_text(text, limit=REPLY_MAX_CHARS_DEFAULT):
+    """Pure: make a reply TTS-friendly (strip markdown/emoji, cap length)."""
+    s = str(text or "")
+    s = s.replace("```", " ").replace("**", "").replace("__", "").replace("`", "")
+    s = re.sub(r"^\s*[#>*\-•]+\s*", "", s, flags=re.M)
+    s = _EMOJI_RE.sub("", s)
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"\s+", " ", s).strip().strip("\"'“”")
+    try:
+        limit = int(limit or REPLY_MAX_CHARS_DEFAULT)
+    except (TypeError, ValueError):
+        limit = REPLY_MAX_CHARS_DEFAULT
+    if len(s) > limit:
+        cut = s[:limit]
+        m = re.search(r"^(.*[。！？!?；;])", cut)
+        if m and len(m.group(1)) >= max(10, limit // 3):
+            cut = m.group(1)
+        else:
+            idx = max(cut.rfind("，"), cut.rfind(","), cut.rfind("、"))
+            if idx >= max(10, limit // 3):
+                cut = cut[:idx]
+            cut = cut.rstrip("，,、 ") + "。"
+        s = cut
+    return s
+
+
+def split_speech_text(text, max_chars=TTS_CHUNK_MAX_CHARS):
+    """Pure: split a long reply into <= max_chars chunks at punctuation."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not s:
+        return []
+    try:
+        max_chars = max(8, int(max_chars or TTS_CHUNK_MAX_CHARS))
+    except (TypeError, ValueError):
+        max_chars = TTS_CHUNK_MAX_CHARS
+    parts = [p.strip() for p in _SPEECH_SPLIT_RE.split(s) if p and p.strip()]
+    chunks, cur = [], ""
+    for part in parts:
+        if len(part) > max_chars:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            for i in range(0, len(part), max_chars):
+                piece = part[i:i + max_chars].strip()
+                if piece:
+                    chunks.append(piece)
+            continue
+        if cur and len(cur) + len(part) > max_chars:
+            chunks.append(cur)
+            cur = part
+        else:
+            cur += part
+    if cur:
+        chunks.append(cur)
+    return [c.strip() for c in chunks if c.strip()]
+
+
+def _speech_char_sec(cfg):
+    try:
+        v = float((cfg or {}).get("tts_char_sec", 0.20))
+    except (TypeError, ValueError):
+        v = 0.20
+    # 估算等待偏保守：宁可段间多停半秒，也别下一段提前到达打断上一段
+    return max(v, 0.24)
+
+
+def _speech_wait_seconds(chunk, cfg):
+    n = len(re.sub(r"[\s，。！？、,.!?;；:：…]", "", chunk or ""))
+    try:
+        tail = float((cfg or {}).get("tts_tail_sec", 0.4) or 0.4)
+    except (TypeError, ValueError):
+        tail = 0.4
+    return 0.9 + _speech_char_sec(cfg) * n + max(tail, 0.4)
+
+
+def _speech_token(hass, speaker, bump=False):
+    if hass is None:
+        return None
+    try:
+        store = hass.data.setdefault(DOMAIN, {})
+        tokens = store.setdefault("_speak_tokens", {})
+    except Exception:  # noqa: BLE001 - hass may be a test stub
+        return None
+    key = speaker or "_default"
+    if bump:
+        tokens[key] = int(tokens.get(key, 0)) + 1
+    return tokens.get(key, 0)
+
+
+def bump_speech_token(hass, speaker):
+    """新口令到来/新回复开始：让上一次未播完的分段 TTS 循环自觉停掉。"""
+    _speech_token(hass, speaker, bump=True)
+
+
+async def speak_text(hass, session, cloud, device_id, speaker, text, cfg=None):
+    """Speak a reply in chunks so long text is not truncated by Xiaoai TTS."""
+    chunks = split_speech_text(text)
+    if not chunks:
+        return None
+    token = _speech_token(hass, speaker, bump=True)
+    for i, chunk in enumerate(chunks):
+        if token is not None and _speech_token(hass, speaker) != token:
+            _LOGGER.info(
+                "xiaomi_voice_bridge ai_music: speech superseded at chunk %d/%d",
+                i + 1, len(chunks),
+            )
+            return None
+        res = await _tts(hass, session, cloud, device_id, speaker, chunk)
+        if res is None:
+            _LOGGER.warning(
+                "xiaomi_voice_bridge ai_music: tts failed on chunk %d/%d %r",
+                i + 1, len(chunks), chunk,
+            )
+            return None
+        if i < len(chunks) - 1:
+            await asyncio.sleep(_speech_wait_seconds(chunk, cfg))
+    return 0
 
 # 大模型接手后爱编造「好的，音量已调低」「已帮你设好闹钟」这类确认，而桥其实
 # 没做任何设备操作。TTS 把它念出来就等于替模型撒谎。这里做确定性兜底：LLM 路径
@@ -869,15 +1102,90 @@ async def _answer_with_search(hass, command, cfg):
     return parsed
 
 
-async def _ask_llm(hass, command, cfg):
-    """Ask the LLM. Knowledge questions search first; others may use the tool loop.
+def _assist_conversations(hass):
+    try:
+        store = hass.data.setdefault(DOMAIN, {})
+        return store.setdefault("_assist_conversations", {})
+    except Exception:  # noqa: BLE001 - hass may be a test stub
+        return {}
 
-    Returns {'reply', 'songs', 'search_failed'?} or None. When the web search
-    fails it degrades to a fixed "查不到" reply with no songs, so a knowledge
-    question can never leak into playback.
+
+async def _ask_assist_agent(hass, command, cfg):
+    """Ask the official HA conversation agent (LiteLLM -> one-api + AI tools).
+
+    Returns {'reply', 'songs': [], 'source': 'assist'} or None when the agent is
+    disabled/missing/timed out. A per-conversation id is reused for a while so
+    follow-ups («那关掉它») keep context; it expires after ASSIST_CONV_TTL_SEC.
     """
-    if is_knowledge_question(command):
-        return await _answer_with_search(hass, command, cfg)
+    if hass is None or not assist_enabled(cfg):
+        return None
+    agent_id = assist_agent_id(cfg)
+    if not agent_id:
+        return None
+    services = getattr(hass, "services", None)
+    if services is None:
+        return None
+    store = _assist_conversations(hass)
+    now = time.time()
+    prev = store.get("_default")
+    conv_id = None
+    if isinstance(prev, tuple) and len(prev) == 2:
+        try:
+            if now - float(prev[1] or 0) <= ASSIST_CONV_TTL_SEC:
+                conv_id = prev[0] or None
+        except (TypeError, ValueError):
+            conv_id = None
+    data = {"text": command, "agent_id": agent_id}
+    if conv_id:
+        data["conversation_id"] = conv_id
+    try:
+        timeout = float((cfg or {}).get("llm_assist_timeout_sec") or ASSIST_TIMEOUT_SEC_DEFAULT)
+    except (TypeError, ValueError):
+        timeout = ASSIST_TIMEOUT_SEC_DEFAULT
+    try:
+        resp = await asyncio.wait_for(
+            services.async_call(
+                "conversation", "process", data, blocking=True, return_response=True
+            ),
+            timeout=timeout,
+        )
+    except asyncio.TimeoutError:
+        _LOGGER.warning(
+            "xiaomi_voice_bridge ai_music: assist agent %s timed out after %.0fs",
+            agent_id, timeout,
+        )
+        return None
+    except Exception as err:  # noqa: BLE001 - fall back to direct LLM below
+        _LOGGER.warning("xiaomi_voice_bridge ai_music: assist agent %s failed: %s", agent_id, err)
+        return None
+    if not isinstance(resp, dict):
+        return None
+    new_conv = str(resp.get("conversation_id") or "").strip()
+    if new_conv:
+        store["_default"] = (new_conv, time.time())
+    response = resp.get("response") or {}
+    speech = (response.get("speech") or {}) if isinstance(response, dict) else {}
+    plain = (speech.get("plain") or {}) if isinstance(speech, dict) else {}
+    reply = str((plain or {}).get("speech") or "").strip()
+    try:
+        limit = int((cfg or {}).get("llm_reply_max_chars") or REPLY_MAX_CHARS_DEFAULT)
+    except (TypeError, ValueError):
+        limit = REPLY_MAX_CHARS_DEFAULT
+    reply = clean_spoken_text(reply, limit)
+    if not reply:
+        return None
+    _LOGGER.info(
+        "xiaomi_voice_bridge ai_music: assist %s replied %r", agent_id, reply[:80]
+    )
+    return {"reply": reply, "songs": [], "source": "assist"}
+
+
+async def _ask_llm_songs(hass, command, cfg):
+    """Legacy direct one-api path: model answers JSON {reply, songs} (+web_search).
+
+    Used for music intent (the official Assist agent cannot push Subsonic songs)
+    and as the fallback when the official agent is unavailable.
+    """
     session = async_get_clientsession(hass)
     system = system_prompt(cfg) + "\n" + WEB_SEARCH_HINT
     messages = [
@@ -949,6 +1257,38 @@ async def _ask_llm(hass, command, cfg):
     if parsed is None:
         parsed = _fallback_plain_reply(content)
     return parsed
+
+
+async def _ask_llm(hass, command, cfg):
+    """Ask the LLM. 1.11.0 routing:
+
+    - 音乐意图 → 旧 JSON songs 直连路径（官方 Assist 代理不能推 Subsonic 歌）；
+    - 家居控制/状态/自我介绍 → HA 官方对话代理（LiteLLM → one-api + Device
+      control AI tools），失败再退回直连路径；
+    - 知识问句 → 确定性联网搜索（360 优先 / Bing 兜底）后总结；
+    - 其余闲聊 → 官方对话代理，失败再退回直连路径。
+
+    Returns {'reply', 'songs', 'search_failed'?} or None.
+    """
+    cfg = cfg or {}
+    if looks_like_music_request(command, cfg):
+        return await _ask_llm_songs(hass, command, cfg)
+    use_assist = assist_enabled(cfg) and hass is not None
+    is_home = looks_like_home_request(command, hass, cfg)
+    if use_assist and (looks_like_self_question(command) or is_home):
+        res = await _ask_assist_agent(hass, command, cfg)
+        if res:
+            return res
+        if not is_home and is_knowledge_question(command):
+            return await _answer_with_search(hass, command, cfg)
+        return await _ask_llm_songs(hass, command, cfg)
+    if is_knowledge_question(command):
+        return await _answer_with_search(hass, command, cfg)
+    if use_assist:
+        res = await _ask_assist_agent(hass, command, cfg)
+        if res:
+            return res
+    return await _ask_llm_songs(hass, command, cfg)
 
 
 # 知识问句判定：问「讲什么/剧情/主演/新闻…」且没有点歌意图词时，即使模型
@@ -1069,7 +1409,10 @@ async def handle_llm_music(hass, command, speaker, cfg):
             reply = "好的，这就为你播放"
         # 非听歌意图：没有真实设备动作。绝不照念模型的假确认（"音量已调低"），
         # 换成明确的能力边界话术；"抱抱你"这类正常无动作回答原样保留。
-        await _tts(hass, session, cloud, device_id, speaker, guard_llm_reply(reply, False))
+        # 官方 Assist 代理的回复是工具真实执行结果（source=assist），不套假确认兜底。
+        trusted = bool(result.get("trusted") or result.get("source") == "assist")
+        text = reply if trusted else guard_llm_reply(reply, False)
+        await speak_text(hass, session, cloud, device_id, speaker, text, cfg)
         return True
 
     # 情绪感知：舒缓/治愈/低落等场景，钢琴版/纯音乐应优先而不是被剔除。

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-26 — 1.11.0
+
+非点歌请求切换到 HA 官方 AI tools（Assist 对话代理）；回答改成分段 TTS，修掉长回答「说一半不说了」。
+
+- **官方 tools 接入**：`llm` 路由拆成两类——点歌/听歌/情绪放歌（含 `小智，播放 XX`、`推荐几首歌`、`心情不好放歌`）仍走旧的直连 one-api JSON `{reply, songs}` 路径（官方 Assist 代理不能推 Subsonic 歌）；家居控制、状态查询、自我介绍和其余闲聊改走 HA 官方对话代理（`conversation.process`，默认 `conversation.agens_flash`，即 LiteLLM 集成 → one-api + `Device control` 工具集）。代理超时/报错/关闭时自动回退旧直连路径。
+- 官方 tools 的「大脑」仍可以是 one-api：LiteLLM 只负责把 one-api 的 OpenAI 兼容端点接成 HA conversation agent 并挂上 AI tools；`extended_openai_conversation` 不受影响。
+- 路由判定（纯函数）：`looks_like_music_request`（音乐意图优先，保留 `songs` 能力）、`looks_like_home_request`（房间/设备/开关/温湿度查询 → 官方代理）、`looks_like_self_question`（我是谁/你会什么 → 官方代理）、`is_knowledge_question`（知识问句 → 360 搜索先行，不变）。
+- 官方代理回复标记 `source=assist`，不再套 `guard_llm_reply` 假确认兜底（否则真执行成功的「好的，已经打开了」会被替换成「做不到」）。
+- **分段 TTS**：小爱 `intelligent_speaker.play_text` 单次文本过长会被云端截断（实测现象：回答说到一半停住）。新增 `split_speech_text` / `speak_text`：按标点切成 ≤32 字的段，逐段 `_tts` 并按 `tts_char_sec` 估算间隔等待；新口令到来时 `bump_speech_token` 让旧回复未播完的段自觉停掉。知识搜索提示词同步要求「电影/电视剧先用一句话概括剧情，整段不超过 60 字」。
+- 新增配置项（AI 助手页）：`llm_assist_enabled`（默认开）、`llm_assist_agent`（默认 `conversation.agens_flash`）；`DEFAULT_CONFIG` 另含 `llm_assist_timeout_sec=15`、`llm_reply_max_chars=120`。
+- 官方代理会按音箱复用 `conversation_id`（10 分钟有效），支持「那关掉它」这类追问。
+
 ## 2026-12-26 — 1.10.2
 
 知识问句改为「先搜索、再让模型总结」，修掉 1.10.1 的两个实测问题。
