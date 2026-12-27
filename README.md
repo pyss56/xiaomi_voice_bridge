@@ -129,6 +129,8 @@ LLM 关闭或调用失败时回退到原逻辑。舒缓/治愈类意图下钢琴
 
 **注意**：`用电视看 XX` 与点歌的 `播放 XX` 靠电视关键词区分；「打开电视 / 关闭电视 / 电视音量」留给家电接管或小爱原生，只接管含播放动词的句子和明确的投屏控制词。
 
+**跨项目边界**：本仓库只负责口令解析、HTTP 调用与 `xiaomi_voice_bridge_tv_result` 事件；媒体搜索、选集续播、DLNA 发现/控制、转码/字幕、播放进度全部在独立项目 `../ugreen-web-player` 中完成，两端只通过版本化契约 `../ugreen-web-player/docs/api-contract.json` 衔接（联合测试：`../ugreen-web-player/tests/test_voice_bridge_contract.py`）。仓库不含内网地址、密钥或对方代码。部署侧的线上文件只做单向核对：`node deploy/pull_live.mjs` 从 HA 组件目录拉取只读快照到 `deploy/snapshots/current/` 并与本仓库比对 md5，绝不反向修改源码；`deploy/snapshots/1.9.3/` 为早期历史快照归档。
+
 ## 安装
 
 将 `custom_components/xiaomi_voice_bridge/` 复制到 HA 配置目录，重启 HA 后在 设置 → 设备与服务 中添加集成。
