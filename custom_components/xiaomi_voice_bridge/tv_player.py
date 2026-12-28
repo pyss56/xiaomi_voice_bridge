@@ -8,9 +8,10 @@
   从而复用同一条转码/字幕烧录/续播链路；
 - 请求带上触发音箱的实体 id（``speaker``），后端据此按「音箱 → 绿联账号」绑定
   决定续播进度与回写账号；
-- 后端地址 ``tv_cast_base`` 不写死在仓库里：优先取配置条目的 ``tv_cast_base``，
-  其次取 HA 配置根私有文件 ``xiaomi_voice_bridge_site.json`` 的同名字段；
-  两者都没有时本功能整体不启用（口令照旧走点歌/LLM，不会误拦）；
+- 后端地址 ``tv_cast_base`` 与独立鉴权 Key ``tv_cast_api_key`` 不写死在仓库里：
+  优先取配置条目同名字段，其次取 HA 配置根私有文件 ``xiaomi_voice_bridge_site.json``；
+  没有 ``tv_cast_base`` 时本功能整体不启用（口令照旧走点歌/LLM，不会误拦）；
+  ``tv_cast_api_key`` 非空时随请求发送 ``X-API-Key``（契约 v1.1，向后兼容）；
 - 每个命中口令产生 `xiaomi_voice_bridge_tv_result` 事件（ok/command/parsed/detail），
   方便自动化感知投屏结果或排障；
 - 不发 TTS：电视画面本身就是反馈，避免抢占正在播放的小爱音乐。
@@ -73,6 +74,12 @@ def base_url(cfg=None) -> str:
     if not base:
         base = _site_value("tv_cast_base")
     return base.rstrip("/")
+
+
+def api_key(cfg=None) -> str:
+    """投屏后端独立鉴权 Key：配置条目优先，其次站点私有配置；空串 = 后端未启用鉴权。"""
+    key = str((cfg or {}).get("tv_cast_api_key") or "").strip()
+    return key or _site_value("tv_cast_api_key")
 
 
 def enabled(cfg) -> bool:
@@ -173,8 +180,9 @@ def is_tv_command(command, cfg=None) -> bool:
     return parse_command(command, cfg) is not None
 
 
-async def _post_json(session, url, payload, timeout):
-    async with session.post(url, json=payload, timeout=timeout) as resp:
+async def _post_json(session, url, payload, timeout, key=""):
+    kwargs = {"headers": {"X-API-Key": key}} if key else {}
+    async with session.post(url, json=payload, timeout=timeout, **kwargs) as resp:
         try:
             data = await resp.json(content_type=None)
         except Exception:
@@ -212,6 +220,7 @@ async def handle_command(hass, command, speaker, cfg=None):
 
     cfg = cfg or {}
     base = base_url(cfg)
+    key = api_key(cfg)
     try:
         timeout = ClientTimeout(total=float(cfg.get("tv_cast_timeout_sec") or DEFAULT_TIMEOUT))
     except (TypeError, ValueError):
@@ -229,7 +238,7 @@ async def handle_command(hass, command, speaker, cfg=None):
                 payload["device"] = device
             if speaker:
                 payload["speaker"] = str(speaker)
-            _status, data = await _post_json(session, base + "/api/voice/cast", payload, timeout)
+            _status, data = await _post_json(session, base + "/api/voice/cast", payload, timeout, key)
             ok = bool(data.get("ok"))
             detail = str(data.get("display") or data.get("title") or "")
             if ok:
@@ -246,7 +255,7 @@ async def handle_command(hass, command, speaker, cfg=None):
                 payload["device"] = device
             if speaker:
                 payload["speaker"] = str(speaker)
-            _status, data = await _post_json(session, base + "/api/dlna/control", payload, timeout)
+            _status, data = await _post_json(session, base + "/api/dlna/control", payload, timeout, key)
             ok = bool(data.get("ok"))
             detail = action if ok else str(data.get("error") or data)
             if ok:
