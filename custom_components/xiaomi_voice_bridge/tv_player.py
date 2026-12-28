@@ -19,6 +19,9 @@
   自己先回的「对不起，我还在学习中」；只对 play 成功播报，不播控制句。
 - 解析出的 ``kind``（movie/series/variety/documentary/anime）随请求传给后端，
   由后端在片名撞车时优先匹配对应类型/题材；旧版后端会忽略该可选字段。
+- 进度口令（快进到十分钟 / 跳转到1小时20分 / 快退30秒 / 回到开头）不带片名
+  也能执行：后端用 .last_cast.json 缓存的最近一次投屏记录（条目/电视/档位）
+  重投到目标起点；成功后同样按 ``tv_cast_announce`` 播报新位置。
 """
 from __future__ import annotations
 
@@ -187,6 +190,152 @@ def _clean_title(title):
     return re.sub(r"\s+", " ", s).strip()
 
 
+_CN_DIGITS = {'零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+              '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+_TIME_NUM_RE = r"(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百]+)"
+
+
+def _to_number(token):
+    """把阿拉伯数字或中文小整数（1-999）转成 float；无法解析返回 None。"""
+    t = str(token or "").strip()
+    if not t:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", t):
+        try:
+            return float(t)
+        except ValueError:
+            return None
+    total, cur, seen = 0, 0, False
+    for ch in t:
+        if ch in _CN_DIGITS:
+            cur = _CN_DIGITS[ch]
+            seen = True
+        elif ch == "十":
+            total += (cur or 1) * 10
+            cur = 0
+            seen = True
+        elif ch == "百":
+            total += (cur or 1) * 100
+            cur = 0
+            seen = True
+        elif ch == "零":
+            cur = 0
+            seen = True
+        else:
+            return None
+    if not seen:
+        return None
+    return float(total + cur)
+
+
+def parse_time_seconds(text):
+    """解析「十分钟」「1小时20分30秒」「1:20:30」「半小时」等为秒；失败返回 None。"""
+    s = re.sub(r"\s+", "", str(text or ""))
+    s = s.strip("，,。.!！?？吧呀啊哦呢")
+    if not s:
+        return None
+    m = re.fullmatch(r"(\d{1,2})[:：](\d{1,2})(?:[:：](\d{1,2}))?", s)
+    if m:
+        a, b, c = int(m.group(1)), int(m.group(2)), m.group(3)
+        return a * 3600 + b * 60 + int(c) if c is not None else a * 60 + b
+    work = s
+    total = 0.0
+    found = False
+    m = re.search(r"(?P<n>" + _TIME_NUM_RE + r")个?半(?:小时|钟头)", work)
+    if m:
+        n = _to_number(m.group("n"))
+        if n is None:
+            return None
+        total += n * 3600 + 1800
+        found = True
+        work = work[:m.start()] + work[m.end():]
+    else:
+        m = re.search(r"半(?:个)?(?:小时|钟头)", work)
+        if m:
+            total += 1800
+            found = True
+            work = work[:m.start()] + work[m.end():]
+    m = re.search(r"(?P<n>" + _TIME_NUM_RE + r")?刻钟", work)
+    if m:
+        n = _to_number(m.group("n")) if m.group("n") else 1.0
+        if n is None:
+            return None
+        total += n * 900
+        found = True
+        work = work[:m.start()] + work[m.end():]
+    for pat, mult in (
+        (r"(?P<n>" + _TIME_NUM_RE + r")个?(?:小时|钟头)", 3600.0),
+        (r"(?P<n>" + _TIME_NUM_RE + r")(?:分钟|分)", 60.0),
+        (r"(?P<n>" + _TIME_NUM_RE + r")(?:秒钟|秒)", 1.0),
+    ):
+        m = re.search(pat, work)
+        if not m:
+            continue
+        n = _to_number(m.group("n"))
+        if n is None:
+            return None
+        total += n * mult
+        found = True
+        work = work[:m.start()] + work[m.end():]
+    if not found:
+        return None
+    if re.search(r"[0-9零〇一二两三四五六七八九十百]", work):
+        return None
+    return int(round(total))
+
+
+_SEEK_ABS_VERBS = (
+    "快进到", "快进至", "快退到", "快退至", "跳到", "跳转到", "跳至",
+    "定位到", "定位至", "拖到", "拖至", "调到", "调至", "转到", "切到",
+    "切换到", "回到", "直接跳到", "直接到", "前进到", "后退到", "倒退到", "到",
+)
+_SEEK_FWD_VERBS = ("快进", "前进")
+_SEEK_BACK_VERBS = ("快退", "后退", "倒退")
+_SEEK_VERBS = tuple(sorted(_SEEK_ABS_VERBS + _SEEK_FWD_VERBS + _SEEK_BACK_VERBS,
+                           key=len, reverse=True))
+
+
+def _parse_seek_command(cmd):
+    """识别「快进到十分钟」「跳转到1小时20分」「快退30秒」「回到开头」等进度口令。"""
+    text = _TAIL_PUNCT_RE.sub("", str(cmd or "").strip())
+    text = re.sub(r"\s+", "", text)
+    if not text:
+        return None
+    text = re.sub(r"^(?:请|帮我|帮忙|给我|麻烦)+", "", text)
+    text = re.sub(
+        r"^(?:把|将)?(?:在|用|通过|给|让)?(?:客厅的?|卧室的?|房间的?)?"
+        r"(?:电视机|电视|大屏|投屏|播放器)?(?:上|里|上面|里面)?", "", text, count=1)
+    if not text:
+        return None
+    if (re.search(r"^(?:回到|退回|跳回|跳到)?(?:最?开头|片头|起点)", text)
+            or re.fullmatch(r"从头(?:开始|播放|看|来)?", text)
+            or re.fullmatch(r"从(?:最?开头|片头|头)(?:开始播放|开始|播放)?", text)):
+        return {"action": "seek", "position": 0}
+    verb = ""
+    rest = ""
+    for v in _SEEK_VERBS:
+        if text.startswith(v):
+            verb, rest = v, text[len(v):]
+            break
+    if not verb:
+        return None
+    rest = re.sub(r"^(?:到|至|第)+", "", rest)
+    rest = rest.strip("，,。.!！?？")
+    if not rest:
+        return None
+    secs = parse_time_seconds(rest)
+    if secs is None or secs > 24 * 3600:
+        return None
+    if verb in _SEEK_ABS_VERBS:
+        return {"action": "seek", "position": int(secs)}
+    delta = int(secs)
+    if verb in _SEEK_BACK_VERBS:
+        delta = -delta
+    if delta == 0:
+        return None
+    return {"action": "seek", "delta": delta}
+
+
 def _is_music_title(title):
     t = str(title or "").strip().lower()
     if not t:
@@ -231,6 +380,10 @@ def parse_command(command, cfg=None):
     if not cmd:
         return None
     kws = _keywords(cfg)
+    # 进度口令优先：可带「电视/投屏」，也可不带片名直接作用于最近一次投屏
+    seek = _parse_seek_command(cmd)
+    if seek:
+        return seek
     # 先识别显式影视口令：「播放电视剧XXX」里的“电视”属于节目类型，不是电视设备
     media = _parse_media_command(cmd)
     if media:
@@ -304,12 +457,50 @@ def _announce_enabled(cfg):
     return bool(value)
 
 
-async def _announce_cast(hass, cfg, speaker, data):
-    """复用语音桥的 TTS 通道播报投屏结果；失败只记日志，不影响已完成的投屏。"""
-    if not speaker or not hasattr(hass, "data"):
-        return False
-    text = announce_text(data)
-    if not text:
+def _format_position_cn(sec):
+    total = max(0, int(round(float(sec or 0))))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    parts = []
+    if h:
+        parts.append("%d小时" % h)
+    if m or (h and s):
+        parts.append("%d分" % m)
+    if s or not parts:
+        parts.append("%d秒" % s)
+    return "".join(parts)
+
+
+def seek_announce_text(data, parsed=None):
+    """跳转成功的确认播报文案；只做纯函数，便于离线单测。"""
+    data = data or {}
+    try:
+        pos = int(round(float(data.get("position"))))
+    except (TypeError, ValueError):
+        return ""
+    parsed = parsed if isinstance(parsed, dict) else {}
+    delta = parsed.get("delta")
+    if pos == 0 and delta is None:
+        text = "好的，已回到片头"
+    else:
+        if delta is not None and float(delta) < 0:
+            verb = "快退到"
+        elif delta is not None:
+            verb = "快进到"
+        else:
+            verb = "跳到"
+        text = "好的，已%s%s" % (verb, _format_position_cn(pos))
+    display = str(data.get("display") or "").strip()
+    if display:
+        if not display.startswith(("《", "「")):
+            display = "《%s》" % display
+        text += "，%s" % display
+    return text
+
+
+async def _announce_say(hass, cfg, speaker, text):
+    """复用语音桥的 TTS 通道播报；失败只记日志，不影响投屏/跳转结果。"""
+    if not speaker or not text or not hasattr(hass, "data"):
         return False
     try:
         from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -329,6 +520,10 @@ async def _announce_cast(hass, cfg, speaker, data):
     except Exception as err:  # noqa: BLE001 - 播报失败不能影响投屏结果
         _LOGGER.warning("tv_player announce error: %s", err)
         return False
+
+
+async def _announce_cast(hass, cfg, speaker, data):
+    return await _announce_say(hass, cfg, speaker, announce_text(data))
 
 
 async def _post_json(session, url, payload, timeout, key=""):
@@ -404,6 +599,29 @@ async def handle_command(hass, command, speaker, cfg=None):
             else:
                 detail = str(data.get("error") or data)
                 _LOGGER.warning("tv_player cast failed: %r -> %s", command, detail)
+        elif action == "seek":
+            payload = {"action": "seek"}
+            if parsed.get("position") is not None:
+                payload["position"] = parsed["position"]
+            if parsed.get("delta") is not None:
+                payload["delta"] = parsed["delta"]
+            if device:
+                payload["device"] = device
+            if speaker:
+                payload["speaker"] = str(speaker)
+            _status, data = await _post_json(session, base + "/api/dlna/control", payload, timeout, key)
+            ok = bool(data.get("ok"))
+            detail = (str(data.get("display") or "") if ok
+                      else str(data.get("error") or data))
+            if ok:
+                _LOGGER.info("tv_player seek ok: %r -> pos=%s dur=%s",
+                             command, data.get("position"), data.get("duration"))
+                if _announce_enabled(cfg):
+                    await _announce_say(
+                        hass, cfg, speaker or str(cfg.get("speaker") or ""),
+                        seek_announce_text(data, parsed))
+            else:
+                _LOGGER.warning("tv_player seek failed: %r -> %s", command, detail)
         else:
             payload = {"action": action}
             if device:
