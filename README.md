@@ -45,6 +45,7 @@ Home Assistant 自定义集成，把小爱音箱的语音指令桥接到 HA 自�
 - `washer.py` — `washer_start` 服务（洗衣程序 / 水温 / 转速 / 水位，可 dry-run 试算）；也是家电控制里「洗衣机」类型的高级设置 provider。
 - `appliance.py` — 家电控制（1.8.0，1.9.0 改设备为中心）：配置存 `appliance_devices`（一台一条，config 为 JSON 字符串），`index()` 展开成扁平条目并兼容 1.8.x 的 `appliance_index`；总开关 + 模式 + 语音别名匹配；`appliance_control` 服务只接受 `turn_on` / `turn_off`（幂等），洗衣机类型转发到 `washer_start`。
 - `site_config.py` — 站点配置解析：条目 → `xiaomi_voice_bridge_site.json` → 空；家电控制由 `appliance_enabled` 决定开不开；洗衣机（1.9.0 起）从 `appliance_devices` 里的洗衣机类型推导，老 `washer_enabled` 仅向后兼容。
+- `tv_player.py` — 电视投屏/控制/进度口令解析、投屏与跳转确认播报，以及按 HA 实体/设备区域解析触发音箱所在房间（`speaker_room`，1.15.0），随请求把 `room` 传给投屏网关；不持有投屏记录或设备控制地址。
 
 > **站点私有配置放在 HA 配置目录根下的 `xiaomi_voice_bridge_site.json`**（已 gitignore）：洗衣机设备 id 等。这个文件不随仓库发布，也不会被 HACS 更新覆盖。
 > 文件不存在时洗衣机默认程序查询自动跳过，其余功能照常。
@@ -134,7 +135,7 @@ LLM 关闭或调用失败时回退到原逻辑。舒缓/治愈类意图下钢琴
 
 **注意**：带电视设备词（电视/投屏/大屏）或明确说「电影/电视剧/纪录片/动漫/综艺… + 片名」的口令走投屏；普通点歌的 `播放 XX` 不受影响。「电影主题曲/原声」这类仍交回点歌；「打开电视 / 关闭电视 / 电视音量」留给家电接管或小爱原生，只接管含播放动词的句子和明确的投屏控制词。
 
-**跨项目边界**：本仓库只负责口令解析、HTTP 调用与 `xiaomi_voice_bridge_tv_result` 事件；媒体搜索、选集续播、DLNA 发现/控制、转码/字幕、播放进度全部在独立项目 `../home-cast-gateway`（原 `ugreen-web-player`）中完成，两端只通过版本化契约 `../home-cast-gateway/docs/api-contract.json` 衔接（联合测试：`../home-cast-gateway/tests/test_voice_bridge_contract.py`）。仓库不含内网地址、密钥或对方代码。部署侧的线上文件只做单向核对：`node deploy/pull_live.mjs` 从 HA 组件目录拉取只读快照到 `deploy/snapshots/current/` 并与本仓库比对 md5，绝不反向修改源码；`deploy/snapshots/1.9.3/` 为早期历史快照归档。
+**跨项目边界**：本仓库只负责口令解析、HA 侧音箱所在房间解析、HTTP 调用与 `xiaomi_voice_bridge_tv_result` 事件；媒体搜索、选集续播、DLNA 发现/控制、转码/字幕、播放进度以及按设备维度的投屏记录缓存（`devices`/`speakers`/`rooms`）全部在独立项目 `../home-cast-gateway`（原 `ugreen-web-player`）中完成，两端只通过版本化契约 `../home-cast-gateway/docs/api-contract.json` 衔接（联合测试：`../home-cast-gateway/tests/test_voice_bridge_contract.py`）。仓库不含内网地址、密钥或对方代码。部署侧的线上文件只做单向核对：`node deploy/pull_live.mjs` 从 HA 组件目录拉取只读快照到 `deploy/snapshots/current/` 并与本仓库比对 md5，绝不反向修改源码；`deploy/snapshots/1.9.3/` 为早期历史快照归档。
 
 ## 安装
 
