@@ -324,3 +324,13 @@ play_radio:
       required: false
       selector:
         text:
+get_queue:
+  name: 获取当前播放队列
+  description: 返回指定音箱当前歌单队列的有序曲目、当前索引与播放模式（只读）。
+  fields:
+    speaker:
+      name: 音箱
+      description: media_player.*_play_control
+      required: true
+      selector:
+        text:

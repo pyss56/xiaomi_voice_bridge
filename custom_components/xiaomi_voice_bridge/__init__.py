@@ -851,6 +851,17 @@ async def _handle_play_playlist(call: ServiceCall) -> dict:
     return {"ok": bool(ok), "name": name, "count": len(songs)}
 
 
+async def _handle_get_queue(call: ServiceCall) -> dict:
+    """返回指定音箱当前播放队列（歌单名、有序曲目、当前索引、模式），供播放页显示。"""
+    from . import playlist_player as pp
+
+    speaker = (call.data.get("speaker") or "").strip()
+    if not speaker:
+        return {"ok": False, "error": "speaker_required", "name": "", "songs": [],
+                "pos": 0, "total": 0, "mode": "sequential"}
+    return pp.queue_state(call.hass, speaker)
+
+
 async def _handle_media_control(call: ServiceCall) -> dict:
     hass = call.hass
     """上一首 / 下一首 / 播放暂停 / 停止。
@@ -1048,6 +1059,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         hass.services.async_register(
             DOMAIN, "play_songs", _handle_play_songs,
             schema=PLAY_SONGS_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
+    if not hass.services.has_service(DOMAIN, "get_queue"):
+        hass.services.async_register(
+            DOMAIN, "get_queue", _handle_get_queue,
             supports_response=SupportsResponse.ONLY,
         )
     # 洗衣机程序控制 / 家电控制由条目开关决定是否注册，见 _apply_modules。

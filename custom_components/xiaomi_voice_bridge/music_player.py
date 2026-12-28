@@ -176,19 +176,24 @@ def _looks_like_mp3(data):
     )
 
 
+# 上层转码链路（lxserver + 静态 ffmpeg）在解析天翼云盘直链域名失败时，会先写
+# HTTP 200 再输出 0 字节，导致音箱报「播放失败」。预载与实时流都按这个顺序降级：
+# 默认码率 -> 320k（maxBitRate>=320 时 lxserver 不转码，直接代理 OpenList 缓存）
+# -> raw（原始文件）。只缓存合法的 mp3，不把 flac 冒充成 .mp3。
+PRELOAD_FALLBACKS = [(False, None), (False, 320), (True, None)]
+
+
 async def prefetch_song(hass, cfg, song):
     """Download the whole mp3 to disk so the next queue item starts instantly.
 
-    Only the default mp3/bitrate is cached; failures fall back to the live
-    stream view. The download runs in the background, never in the push path.
+    Tries the configured bitrate first, then the no-transcode fallbacks so a
+    broken upstream transcode never leaves the next queue item empty. The
+    download runs in the background, never in the push path.
     """
     song_id = str(song.get("id") or "")
     if not song_id:
         return False
     bitrate = int(cfg.get("stream_bitrate", 128) or 128)
-    path = preload_path(hass, song_id, bitrate)
-    if os.path.isfile(path) and os.path.getsize(path) >= PRELOAD_MIN_BYTES:
-        return True
     inflight = hass.data.setdefault(DOMAIN, {}).setdefault("_preload_inflight", set())
     if song_id in inflight:
         return False
@@ -196,29 +201,38 @@ async def prefetch_song(hass, cfg, song):
     try:
         await hass.async_add_executor_job(_clean_preload, hass)
         session = async_get_clientsession(hass)
-        buf = bytearray()
-        async with session.get(
-            _lx_stream_url(song_id, cfg),
-            timeout=ClientTimeout(total=PRELOAD_TIMEOUT_SEC),
-        ) as resp:
-            if resp.status not in (200, 206):
-                return False
-            async for chunk in resp.content.iter_chunked(65536):
-                buf.extend(chunk)
-                if len(buf) >= PRELOAD_MAX_BYTES:
-                    break
-        if len(buf) < PRELOAD_MIN_BYTES or not _looks_like_mp3(bytes(buf[:12])):
+        for c_raw, c_br in PRELOAD_FALLBACKS:
+            eff_br = c_br if c_br is not None else bitrate
+            path = preload_path(hass, song_id, eff_br)
+            if os.path.isfile(path) and os.path.getsize(path) >= PRELOAD_MIN_BYTES:
+                return True
+            buf = bytearray()
+            try:
+                async with session.get(
+                    _lx_stream_url(song_id, cfg, raw=c_raw, bitrate=c_br),
+                    timeout=ClientTimeout(total=PRELOAD_TIMEOUT_SEC),
+                ) as resp:
+                    if resp.status not in (200, 206):
+                        continue
+                    async for chunk in resp.content.iter_chunked(65536):
+                        buf.extend(chunk)
+                        if len(buf) >= PRELOAD_MAX_BYTES:
+                            break
+            except Exception as err:
+                _LOGGER.debug("xiaomi_voice_bridge: preload %s failed: %s", song_id, err)
+                continue
+            if len(buf) < PRELOAD_MIN_BYTES or not _looks_like_mp3(bytes(buf[:12])):
+                _LOGGER.info(
+                    "xiaomi_voice_bridge: preload skipped %s raw=%s br=%s (%d bytes)",
+                    song_id, c_raw, eff_br, len(buf),
+                )
+                continue
+            await hass.async_add_executor_job(_write_preload, path, bytes(buf))
             _LOGGER.info(
-                "xiaomi_voice_bridge: preload skipped %s (%d bytes)", song_id, len(buf)
+                "xiaomi_voice_bridge: preload ready %s br=%s (%d bytes)",
+                song_id, eff_br, len(buf),
             )
-            return False
-        await hass.async_add_executor_job(_write_preload, path, bytes(buf))
-        _LOGGER.info(
-            "xiaomi_voice_bridge: preload ready %s (%d bytes)", song_id, len(buf)
-        )
-        return True
-    except Exception as err:
-        _LOGGER.debug("xiaomi_voice_bridge: preload %s failed: %s", song_id, err)
+            return True
         return False
     finally:
         inflight.discard(song_id)
@@ -439,44 +453,62 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
         raw = fmt == "raw"
         bitrate = int(fmt) if (fmt.isdigit() and not raw) else None
         default_bitrate = int(cfg.get("stream_bitrate", 128) or 128)
-        cache_target = None
-        if not raw and (bitrate is None or bitrate == default_bitrate):
-            cached = preload_path(self.hass, song_id, default_bitrate)
-            if os.path.isfile(cached) and os.path.getsize(cached) >= PRELOAD_MIN_BYTES:
-                _LOGGER.info("xiaomi_voice_bridge stream view: preloaded %s", song_id)
-                return web.FileResponse(
-                    cached,
-                    headers={"Content-Type": "audio/mpeg", "Cache-Control": "no-store"},
-                )
-            cache_target = cached
-        upstream = _lx_stream_url(song_id, cfg, raw=raw, bitrate=bitrate)
         # Range passthrough: some speakers probe with Range; force transcode bitrate works with ranges
         headers = {}
         rng = request.headers.get("Range")
         if rng:
             headers["Range"] = rng
-        try:
-            resp = await session.get(upstream, headers=headers)
-        except Exception as err:
-            _LOGGER.error("xiaomi_voice_bridge stream view: upstream error %s", err)
-            return web.Response(status=502, text="upstream error")
-        if resp.status not in (200, 206):
-            _LOGGER.error("xiaomi_voice_bridge stream view: upstream HTTP %s", resp.status)
-            resp.release()
-            return web.Response(status=502, text="upstream status")
-        ct = resp.headers.get("Content-Type", "")
-        # Peek at the first chunk so the declared type matches the real payload
-        # (lxserver returns application/octet-stream for untouched FLAC sources).
+        # 若客户端指定了 fmt，就只按该格式；否则按「默认码率 -> 320k -> raw」依次降级，
+        # 避免上游转码返回 200 空 body 时直接 502 让音箱播报「播放失败」。
+        if raw:
+            candidates = [(True, None)]
+        elif bitrate is not None:
+            candidates = [(False, bitrate)]
+        else:
+            candidates = PRELOAD_FALLBACKS
+        resp = None
         first = b""
-        try:
-            first = await resp.content.readany()
-        except Exception as err:
-            _LOGGER.error("xiaomi_voice_bridge stream view: upstream read error %s", err)
-            resp.release()
-            return web.Response(status=502, text="upstream empty")
-        if not first:
-            _LOGGER.error("xiaomi_voice_bridge stream view: empty upstream body for %s", song_id)
-            resp.release()
+        eff_br = default_bitrate
+        cache_target = None
+        for c_raw, c_br in candidates:
+            eff_br = c_br if c_br is not None else default_bitrate
+            cached = preload_path(self.hass, song_id, eff_br)
+            if not c_raw and os.path.isfile(cached) and os.path.getsize(cached) >= PRELOAD_MIN_BYTES:
+                _LOGGER.info("xiaomi_voice_bridge stream view: preloaded %s br=%s", song_id, eff_br)
+                return web.FileResponse(
+                    cached,
+                    headers={"Content-Type": "audio/mpeg", "Cache-Control": "no-store"},
+                )
+            upstream = _lx_stream_url(song_id, cfg, raw=c_raw, bitrate=c_br)
+            try:
+                r = await session.get(upstream, headers=headers)
+            except Exception as err:
+                _LOGGER.error("xiaomi_voice_bridge stream view: upstream error %s", err)
+                continue
+            if r.status not in (200, 206):
+                _LOGGER.error("xiaomi_voice_bridge stream view: upstream HTTP %s", r.status)
+                r.release()
+                continue
+            ct = r.headers.get("Content-Type", "")
+            # Peek at the first chunk so the declared type matches the real payload
+            # (lxserver returns application/octet-stream for untouched FLAC sources).
+            try:
+                chunk = await r.content.readany()
+            except Exception as err:
+                _LOGGER.error("xiaomi_voice_bridge stream view: upstream read error %s", err)
+                r.release()
+                continue
+            if not chunk:
+                _LOGGER.warning(
+                    "xiaomi_voice_bridge stream view: empty upstream body for %s raw=%s br=%s, trying fallback",
+                    song_id, c_raw, eff_br,
+                )
+                r.release()
+                continue
+            resp, first = r, chunk
+            cache_target = None if c_raw else cached
+            break
+        if resp is None:
             return web.Response(status=502, text="upstream empty")
         if not ct.startswith("audio/"):
             ct = _sniff_audio_ct(first, "audio/mpeg")
@@ -494,7 +526,7 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
         inflight_key = None
         if cache_target and resp.status == 200 and not rng:
             inflight = self.hass.data.setdefault(DOMAIN, {}).setdefault("_tee_inflight", set())
-            inflight_key = f"{song_id}_{default_bitrate}"
+            inflight_key = f"{song_id}_{eff_br}"
             if inflight_key not in inflight:
                 inflight.add(inflight_key)
                 tee_path = cache_target + ".part"

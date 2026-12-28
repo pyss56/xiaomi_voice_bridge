@@ -300,6 +300,39 @@ def _current_song(queue):
     return queue["songs"][order[idx]]
 
 
+def queue_state(hass, speaker):
+    """Expose the active queue for a speaker to the UI (read-only).
+
+    Returns a plain dict with the songs in play order and the current index,
+    or {"songs": [], ...} when there is no queue. Never raises.
+    """
+    speaker = (speaker or "").strip()
+    queue = _queues(hass).get(speaker) if speaker else None
+    if not queue or not queue.get("order"):
+        return {"ok": True, "name": "", "mode": "sequential", "pos": 0,
+                "total": 0, "songs": []}
+    order = queue["order"]
+    songs = queue.get("songs") or []
+    out = []
+    for i in order:
+        s = songs[i] if 0 <= i < len(songs) else {}
+        out.append({
+            "id": str(s.get("id") or ""),
+            "title": str(s.get("title") or ""),
+            "artist": str(s.get("artist") or ""),
+            "duration": s.get("duration", 0),
+        })
+    pos = int(queue.get("pos", 0))
+    return {
+        "ok": True,
+        "name": str(queue.get("playlist_name") or ""),
+        "mode": str(queue.get("mode") or "sequential"),
+        "pos": pos,
+        "total": len(out),
+        "songs": out,
+    }
+
+
 def _next_song(queue):
     order = queue.get("order") or []
     if not order:
