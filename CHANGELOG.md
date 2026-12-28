@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-28 — 1.13.1
+
+修复歌单切歌播放失败，并把默认码率策略改为 320k 封顶，从源头绕开 lxserver 转码偶发「HTTP 200 + 0 字节」问题。
+
+- `music_player.py`：预载与实时流检测到上游空 body 不再直接 502，改为降级重试；边播边缓存只对首块合法 MP3 原子提交，不把 FLAC 冒充 .mp3。
+- `DEFAULT_CONFIG.stream_bitrate` 及取流默认码率 128 → 320；`PRELOAD_FALLBACKS` 收敛为 `[(False, 320)]`，去掉 raw 自动兜底（`fmt=raw` 仅手动调试）。依据 lxserver `maxBitRate` 上限 + 向下兼容降级语义，避免请求 128k 而只有 320k 源时被强制转码，并省去首播先转码再重试的延迟。
+- `playlist_player.py` 新增 `queue_state`；`__init__.py` 新增只读 `get_queue` 服务；`services.yaml` 补回 `washer_start:`；`PLAY_PLAYLIST_SCHEMA` 补 `mode` 修复布局图 HTTP 400。
+- 前端 `ha-panel.js` / `ha-panel.css` 播放页新增当前播放队列显示。
+
 ## 2026-12-27 — 1.13.0
 
 为布局图播放器弹窗新增歌词、每日推荐、电台能力。

@@ -1,3 +1,13 @@
+## 1.13.1 — 修复歌单切歌播放失败 + 播放页队列显示 + 320k 封顶码率策略
+
+修复 lxserver 上游转码偶发返回「HTTP 200 + 0 字节」导致的音箱「播放失败」，并把默认取流策略改为 320k 封顶以从源头绕开转码链路。
+
+- **上游空 body 降级**：`music_player.py` 的预载与实时流检测到上游 200 空 body 时不再直接 502，而是重试并在边播边缓存时只原子提交首块合法的 MP3（不把 FLAC 冒充 .mp3）。
+- **默认 320k 封顶**：`DEFAULT_CONFIG.stream_bitrate` 与 `_lx_stream_url` / `prefetch_song` / stream view 默认码率由 128 改为 320；`PRELOAD_FALLBACKS` 收敛为 `[(False, 320)]`。依据 lxserver 的 `maxBitRate` 语义（上限 + 向下兼容降级，仅实测音质超上限才触发 ffmpeg），请求 320k 会在 ≤320k 内选最优、缺高档降 128k、且不触发转码，既避开「请求 128k 而只有 320k 源被强制转码」，也免去每首歌先撞一次转码再重试的首播延迟。`fmt=raw` 仅留手动调试，不再自动兜底 FLAC（小爱多款机型不支持）。
+- **队列显示**：`playlist_player.py` 新增只读 `queue_state(hass, speaker)` 返回歌单名、有序曲目、当前索引与播放模式；`__init__.py` 新增 `get_queue` 服务（`SupportsResponse.ONLY`），`services.yaml` 补回 `washer_start:`，播放页据此展示当前播放队列并高亮当前曲目。
+- `PLAY_PLAYLIST_SCHEMA` 补上 `mode`（`sequential` / `repeat_one` / `shuffle`），修复布局图传 `mode` 触发 HTTP 400。
+- 配套前端：`ha-panel.js` / `ha-panel.css` 播放页队列区块。
+
 ## 1.13.0 — 歌词 / 每日推荐 / 电台服务与电台转码中继
 
 为布局图音乐播放器的「歌词 / 每日推荐 / 电台」页签提供后端能力：
