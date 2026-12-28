@@ -58,6 +58,34 @@ _POWER_ONLY = ("打开电视", "开启电视", "关闭电视", "关掉电视", "
                "电视音量", "调音量", "静音", "换台", "信号源", "输入源", "遥控器")
 _PLAY_VERBS = ("播放", "看", "放", "播", "投屏", "推送", "投放", "直推", "推到", "投到")
 
+# 「播放电影 XXX」「我想看电视剧 YYY」这类不带电视关键词、但明确说了
+# 影视类型的口令也应走投屏，而不是被点歌路径拿去搜同名歌曲
+# （例：播放电影欢迎来龙餐馆 → 点歌匹配到《欢迎来龙餐馆·美食篇》）。
+_MEDIA_NOUNS = (
+    "电影", "影片", "大片",
+    "电视剧", "电视连续剧", "连续剧", "剧集",
+    "美剧", "日剧", "韩剧", "国产剧", "英剧",
+    "动漫", "动画片", "动画",
+    "纪录片", "记录片",
+    "综艺节目", "综艺", "短片",
+)
+_MEDIA_NOUN_RE = "|".join(
+    sorted((re.escape(n) for n in _MEDIA_NOUNS), key=len, reverse=True))
+_MEDIA_PREFIX_RE = re.compile(
+    r"^(?:(?:请|帮我|帮忙|给我|我想|我要|想看|要看|麻烦)\s*)*"
+    r"(?:播放|放|看|播|找|搜|搜索|来|点播)\s*"
+    r"(?:一?[部个集期档]\s*)?"
+    r"(" + _MEDIA_NOUN_RE + r")\s*(.*)$"
+)
+_MEDIA_NOUN_RE_ONLY = re.compile(r"^(" + _MEDIA_NOUN_RE + r")\s*(.*)$")
+# 影视口令里的歌名/原声类尾巴（如「电影主题曲」「电影原声」）不是投屏请求。
+_MUSIC_TITLE_RE = re.compile(
+    r"(?:主题曲|片尾曲|片头曲|插曲|原声带|原声|配乐|歌曲|音乐|ost|mv)$", re.I)
+_MUSIC_TITLE_EXACT = {
+    "主题曲", "片尾曲", "片头曲", "插曲", "原声带", "原声",
+    "配乐", "歌曲", "音乐", "ost", "mv", "歌",
+}
+
 
 def _site_value(key) -> str:
     """部署侧私有配置（HA 配置根 xiaomi_voice_bridge_site.json）里的站点级覆盖值。"""
@@ -93,6 +121,14 @@ def _keywords(cfg):
     return ks or DEFAULT_KEYWORDS
 
 
+def _has_tv_ref(cmd, kws):
+    """句子是否真的在指电视设备；「电视剧/电视连续剧」里的电视是节目类型。"""
+    probe = str(cmd or "")
+    for word in ("电视连续剧", "电视剧"):
+        probe = probe.replace(word, "")
+    return any(k in probe for k in kws) or "投屏" in probe or "推送" in probe
+
+
 def _leftover(cmd, kws):
     """去掉电视参考词/控制词/虚词后剩余的文本；空 = 纯控制句，有内容 = 片名。"""
     s = cmd
@@ -108,7 +144,7 @@ def _leftover(cmd, kws):
 
 def _control_action(cmd, kws):
     """识别纯控制句；返回 'pause'|'resume'|'stop'|None。"""
-    is_ref = any(k in cmd for k in kws) or "投屏" in cmd or "推送" in cmd
+    is_ref = _has_tv_ref(cmd, kws)
     if not is_ref:
         return None
     # 纯开关电视/音量/信号源留给家电接管或小爱原生；但「打开电视看xx」含播放词仍走投屏
@@ -129,6 +165,43 @@ def _control_action(cmd, kws):
     return None
 
 
+def _clean_title(title):
+    s = str(title or "").strip()
+    s = re.sub(r"^[《「“\"']+|[》」”\"']+$", "", s).strip()
+    s = re.sub(r"^的\s*", "", s).strip()
+    s = _TAIL_PUNCT_RE.sub("", s).strip()
+    s = re.sub(r"^[《「“\"']+|[》」”\"']+$", "", s).strip()
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _is_music_title(title):
+    t = str(title or "").strip().lower()
+    if not t:
+        return False
+    return t in _MUSIC_TITLE_EXACT or bool(_MUSIC_TITLE_RE.search(t))
+
+
+def _split_media_noun(text):
+    m = _MEDIA_NOUN_RE_ONLY.match(str(text or "").strip())
+    if not m:
+        return text, ""
+    return m.group(2).strip(), m.group(1)
+
+
+def _parse_media_command(cmd):
+    """无电视关键词的显式影视口令：播放电影XXX / 我想看电视剧YYY。"""
+    original = ("原画" in cmd) or ("直推" in cmd)
+    work = re.sub(r"(?:原画|直推|直接播放|不转码|转码)", "", cmd).strip()
+    work = _POLITE_RE.sub("", work).strip()
+    m = _MEDIA_PREFIX_RE.match(work)
+    if not m:
+        return None
+    title = _clean_title(m.group(2))
+    if not title or len(title) > 60 or _is_music_title(title):
+        return None
+    return {"action": "play", "query": title, "transcode": not original}
+
+
 def parse_command(command, cfg=None):
     """解析口令 → {'action':'play','query':片名,'transcode':bool} / {'action':'pause'|...} / None。"""
     cmd = re.sub(r"\s+", " ", str(command or "").strip())
@@ -136,7 +209,11 @@ def parse_command(command, cfg=None):
     if not cmd:
         return None
     kws = _keywords(cfg)
-    is_ref = any(k in cmd for k in kws) or "投屏" in cmd or "推送" in cmd
+    # 先识别显式影视口令：「播放电视剧XXX」里的“电视”属于节目类型，不是电视设备
+    media = _parse_media_command(cmd)
+    if media:
+        return media
+    is_ref = _has_tv_ref(cmd, kws)
     if not is_ref:
         return None
     ctrl = _control_action(cmd, kws)
@@ -165,11 +242,14 @@ def parse_command(command, cfg=None):
     work = re.sub(r"^[《「“\"']+|[》」”\"']+$", "", work).strip()
     work = _TAIL_PUNCT_RE.sub("", work).strip()
     work = re.sub(r"\s+", " ", work)
+    # 「用电视看电影XXX」：剥掉片名前的影视类型词
+    work, _media_noun = _split_media_noun(work)
+    work = _clean_title(work)
     # 兜底：还有残留的引导词（如「在电视上播放」拆完后的空格形式）
     more = _LEAD_TV_RE.sub("", work, count=1).strip()
     if more and more != work:
-        work = _TAIL_PUNCT_RE.sub("", more).strip()
-    if not work or len(work) > 60:
+        work = _clean_title(more)
+    if not work or len(work) > 60 or _is_music_title(work):
         return None
     return {"action": "play", "query": work, "transcode": not original}
 
