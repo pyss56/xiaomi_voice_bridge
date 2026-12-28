@@ -20,8 +20,10 @@
 - 解析出的 ``kind``（movie/series/variety/documentary/anime）随请求传给后端，
   由后端在片名撞车时优先匹配对应类型/题材；旧版后端会忽略该可选字段。
 - 进度口令（快进到十分钟 / 跳转到1小时20分 / 快退30秒 / 回到开头）不带片名
-  也能执行：后端用 .last_cast.json 缓存的最近一次投屏记录（条目/电视/档位）
-  重投到目标起点；成功后同样按 ``tv_cast_announce`` 播报新位置。
+  也能执行：后端按设备维度缓存最近投屏记录（条目/电视/档位），重投到目标起点；
+  成功后同样按 ``tv_cast_announce`` 播报新位置。
+- 请求带 ``room``（由 HA 实体/设备区域解析出的音箱所在房间）：未指定 device 时，
+  后端按房间定位该房间的投屏设备，多个房间/多台电视互不串台。
 """
 from __future__ import annotations
 
@@ -109,6 +111,39 @@ def _site_value(key) -> str:
         from .site_config import local_config
         return str((local_config() or {}).get(key) or "").strip()
     except Exception:  # noqa: BLE001 - 私有文件缺失/损坏不该影响语音主流程
+        return ""
+
+
+def speaker_room(hass, speaker) -> str:
+    """解析触发音箱在 HA 中的房间名（实体区域优先，其次设备区域）；取不到返回空串。"""
+    sp = str(speaker or "").strip()
+    if not sp or hass is None:
+        return ""
+    try:
+        from homeassistant.helpers import area_registry as ar_mod
+        from homeassistant.helpers import device_registry as dr_mod
+        from homeassistant.helpers import entity_registry as er_mod
+
+        ent_reg = er_mod.async_get(hass)
+        reg = ent_reg.async_get(sp) if ent_reg else None
+        area_id = getattr(reg, "area_id", None) if reg else None
+        if not area_id and reg is not None and getattr(reg, "device_id", None):
+            dev_reg = dr_mod.async_get(hass)
+            dev = dev_reg.async_get(reg.device_id) if dev_reg else None
+            area_id = getattr(dev, "area_id", None)
+        if not area_id:
+            return ""
+        area_reg = ar_mod.async_get(hass)
+        area = None
+        if area_reg is not None:
+            getter = getattr(area_reg, "async_get_area", None)
+            if callable(getter):
+                area = getter(area_id)
+            if area is None:
+                area = (getattr(area_reg, "areas", {}) or {}).get(area_id)
+        return str(getattr(area, "name", "") or "").strip()
+    except Exception as err:  # noqa: BLE001 - 旧版 HA/测试环境无注册表时静默降级
+        _LOGGER.debug("tv_player speaker area resolve failed for %s: %s", sp, err)
         return ""
 
 
@@ -572,6 +607,7 @@ async def handle_command(hass, command, speaker, cfg=None):
     except (TypeError, ValueError):
         timeout = ClientTimeout(total=DEFAULT_TIMEOUT)
     device = str(cfg.get("tv_device") or "").strip()
+    room = speaker_room(hass, speaker)
     session = async_get_clientsession(hass)
     action = parsed.get("action")
     ok = False
@@ -586,6 +622,8 @@ async def handle_command(hass, command, speaker, cfg=None):
                 payload["device"] = device
             if speaker:
                 payload["speaker"] = str(speaker)
+            if room:
+                payload["room"] = room
             _status, data = await _post_json(session, base + "/api/voice/cast", payload, timeout, key)
             ok = bool(data.get("ok"))
             detail = str(data.get("display") or data.get("title") or "")
@@ -609,6 +647,8 @@ async def handle_command(hass, command, speaker, cfg=None):
                 payload["device"] = device
             if speaker:
                 payload["speaker"] = str(speaker)
+            if room:
+                payload["room"] = room
             _status, data = await _post_json(session, base + "/api/dlna/control", payload, timeout, key)
             ok = bool(data.get("ok"))
             detail = (str(data.get("display") or "") if ok
@@ -628,6 +668,8 @@ async def handle_command(hass, command, speaker, cfg=None):
                 payload["device"] = device
             if speaker:
                 payload["speaker"] = str(speaker)
+            if room:
+                payload["room"] = room
             _status, data = await _post_json(session, base + "/api/dlna/control", payload, timeout, key)
             ok = bool(data.get("ok"))
             detail = action if ok else str(data.get("error") or data)
