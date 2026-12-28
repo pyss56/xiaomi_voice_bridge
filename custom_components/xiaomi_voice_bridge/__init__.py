@@ -102,6 +102,7 @@ DEFAULT_CONFIG = {
     "tv_device": "",                # 指定投屏设备名子串；空 = 自动挑电视类设备
     "tv_cast_keywords": "电视,投屏,大屏",       # 触发大屏意图的设备词
     "tv_cast_timeout_sec": 45.0,    # 搜索 + SSDP + SOAP 总超时
+    "tv_cast_announce": True,       # 投屏成功后语音确认（「好的，正在电视上播放…」）
     # ---- 接管加固（借鉴 TrackFerry，1.9.3）----
     # 与静音无关（音桥刻意不碰音量，见 quiet.py）；只做二次停止与归属校验。
     "double_stop_on_takeover": "on",  # on | off — 推流前 stop→间隔→stop，防小爱原生歌单续播

@@ -14,7 +14,11 @@
   ``tv_cast_api_key`` 非空时随请求发送 ``X-API-Key``（契约 v1.1，向后兼容）；
 - 每个命中口令产生 `xiaomi_voice_bridge_tv_result` 事件（ok/command/parsed/detail），
   方便自动化感知投屏结果或排障；
-- 不发 TTS：电视画面本身就是反馈，避免抢占正在播放的小爱音乐。
+- 投屏成功后的确认播报由 ``tv_cast_announce`` 控制（默认开）：
+  复用小爱原生 TTS 说一句「好的，正在电视上播放《XXX》」，用来盖过小爱
+  自己先回的「对不起，我还在学习中」；只对 play 成功播报，不播控制句。
+- 解析出的 ``kind``（movie/series/variety/documentary/anime）随请求传给后端，
+  由后端在片名撞车时优先匹配对应类型/题材；旧版后端会忽略该可选字段。
 """
 from __future__ import annotations
 
@@ -67,8 +71,17 @@ _MEDIA_NOUNS = (
     "美剧", "日剧", "韩剧", "国产剧", "英剧",
     "动漫", "动画片", "动画",
     "纪录片", "记录片",
-    "综艺节目", "综艺", "短片",
+    "综艺节目", "综艺", "脱口秀", "真人秀", "短片",
 )
+_KIND_BY_NOUN = {
+    "电影": "movie", "影片": "movie", "大片": "movie",
+    "电视剧": "series", "电视连续剧": "series", "连续剧": "series", "剧集": "series",
+    "美剧": "series", "日剧": "series", "韩剧": "series", "国产剧": "series", "英剧": "series",
+    "纪录片": "documentary", "记录片": "documentary",
+    "综艺节目": "variety", "综艺": "variety", "脱口秀": "variety", "真人秀": "variety",
+    "动漫": "anime", "动画片": "anime", "动画": "anime",
+    "短片": "movie",
+}
 _MEDIA_NOUN_RE = "|".join(
     sorted((re.escape(n) for n in _MEDIA_NOUNS), key=len, reverse=True))
 _MEDIA_PREFIX_RE = re.compile(
@@ -196,10 +209,19 @@ def _parse_media_command(cmd):
     m = _MEDIA_PREFIX_RE.match(work)
     if not m:
         return None
-    title = _clean_title(m.group(2))
+    noun, rest = m.group(1), m.group(2).strip()
+    # 类型词本身是片名的一部分（如《脱口秀和Ta的朋友们》）时不要剥掉
+    if rest.startswith(("和", "与", "之", "的")):
+        title = _clean_title(noun + rest)
+    else:
+        title = _clean_title(rest)
     if not title or len(title) > 60 or _is_music_title(title):
         return None
-    return {"action": "play", "query": title, "transcode": not original}
+    out = {"action": "play", "query": title, "transcode": not original}
+    kind = _KIND_BY_NOUN.get(m.group(1))
+    if kind:
+        out["kind"] = kind
+    return out
 
 
 def parse_command(command, cfg=None):
@@ -242,7 +264,7 @@ def parse_command(command, cfg=None):
     work = re.sub(r"^[《「“\"']+|[》」”\"']+$", "", work).strip()
     work = _TAIL_PUNCT_RE.sub("", work).strip()
     work = re.sub(r"\s+", " ", work)
-    # 「用电视看电影XXX」：剥掉片名前的影视类型词
+    # 「用电视看电影XXX」：剥掉片名前的影视类型词，并记下类型提示给后端
     work, _media_noun = _split_media_noun(work)
     work = _clean_title(work)
     # 兜底：还有残留的引导词（如「在电视上播放」拆完后的空格形式）
@@ -251,13 +273,62 @@ def parse_command(command, cfg=None):
         work = _clean_title(more)
     if not work or len(work) > 60 or _is_music_title(work):
         return None
-    return {"action": "play", "query": work, "transcode": not original}
+    out = {"action": "play", "query": work, "transcode": not original}
+    kind = _KIND_BY_NOUN.get(_media_noun)
+    if kind:
+        out["kind"] = kind
+    return out
 
 
 def is_tv_command(command, cfg=None) -> bool:
     if not enabled(cfg):
         return False
     return parse_command(command, cfg) is not None
+
+
+def announce_text(data):
+    """投屏成功的确认播报文案；只做纯函数，便于离线单测。"""
+    data = data or {}
+    display = str(data.get("display") or data.get("title") or "").strip()
+    if not display:
+        return ""
+    if not display.startswith(("《", "「")):
+        display = "《%s》" % display
+    return "好的，正在电视上播放%s" % display
+
+
+def _announce_enabled(cfg):
+    value = (cfg or {}).get("tv_cast_announce", True)
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "false", "no", "off", "")
+    return bool(value)
+
+
+async def _announce_cast(hass, cfg, speaker, data):
+    """复用语音桥的 TTS 通道播报投屏结果；失败只记日志，不影响已完成的投屏。"""
+    if not speaker or not hasattr(hass, "data"):
+        return False
+    text = announce_text(data)
+    if not text:
+        return False
+    try:
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+        from . import _miot_credentials
+        from . import ai_music
+        cloud, device_id, _diag = _miot_credentials(hass, speaker)
+        if cloud is None or not device_id:
+            _LOGGER.warning("tv_player announce skipped: no speaker creds for %s", speaker)
+            return False
+        session = async_get_clientsession(hass)
+        res = await ai_music.speak_text(hass, session, cloud, device_id, speaker, text, cfg)
+        if res is None:
+            _LOGGER.warning("tv_player announce failed: %r", text)
+            return False
+        _LOGGER.info("tv_player announce ok: %r", text)
+        return True
+    except Exception as err:  # noqa: BLE001 - 播报失败不能影响投屏结果
+        _LOGGER.warning("tv_player announce error: %s", err)
+        return False
 
 
 async def _post_json(session, url, payload, timeout, key=""):
@@ -314,6 +385,8 @@ async def handle_command(hass, command, speaker, cfg=None):
     try:
         if action == "play":
             payload = {"query": parsed["query"], "transcode": bool(parsed.get("transcode", True))}
+            if parsed.get("kind"):
+                payload["kind"] = parsed["kind"]
             if device:
                 payload["device"] = device
             if speaker:
@@ -326,6 +399,8 @@ async def handle_command(hass, command, speaker, cfg=None):
                     "tv_player cast ok: %r -> %s on %s (item=%s transcode=%s subtitle=%s)",
                     command, detail, (data.get("device") or {}).get("name"),
                     data.get("itemId"), data.get("transcode"), data.get("subtitle"))
+                if _announce_enabled(cfg):
+                    await _announce_cast(hass, cfg, speaker or str(cfg.get("speaker") or ""), data)
             else:
                 detail = str(data.get("error") or data)
                 _LOGGER.warning("tv_player cast failed: %r -> %s", command, detail)
