@@ -62,7 +62,7 @@ DEFAULT_CONFIG = {
     "favorite_playlist_id": "",  # empty = star (我喜爱); else Subsonic playlist id
     "tts_char_sec": 0.20,
     "tts_tail_sec": 0.4,
-    "stream_bitrate": 128,
+    "stream_bitrate": 320,
     # ---- LLM 配置（同一个条目的 options 段：AI 助手）----
     "llm_enabled": True,            # 总开关：关掉后所有 LLM 路径都不介入
     "llm_mood_enabled": True,       # 情绪兜底："心情低落帮我放歌" -> 生成歌单

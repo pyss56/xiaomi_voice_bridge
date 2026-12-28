@@ -70,11 +70,12 @@ def _tts_wait_seconds(text, cfg=None):
 def _lx_stream_url(song_id, cfg, raw=False, bitrate=None):
     """Build the lxserver /rest/stream URL.
 
-    The client always declares a format and a bitrate so lxserver transcodes:
-    a FLAC original (20MB+) is not playable on the speaker. raw=True exists for
-    manual debugging only and is never used as an automatic fallback.
+    The client declares format=mp3 and maxBitRate=320 (a cap, not an exact
+    bitrate): lxserver picks the best source <= 320k and downgrades if needed,
+    without invoking ffmpeg transcoding. raw=True exists for manual debugging
+    only and is never used as an automatic fallback.
     """
-    br = int(bitrate or cfg.get("stream_bitrate", 128) or 128)
+    br = int(bitrate or cfg.get("stream_bitrate", 320) or 320)
     params = {
         "u": cfg["user"], "t": _lx_token(cfg), "s": cfg["salt"],
         "v": "1.16.1", "c": "ha", "id": song_id,
@@ -110,8 +111,8 @@ def _safe_song_id(song_id):
     return re.sub(r"[^A-Za-z0-9_.-]", "_", str(song_id or ""))[:120]
 
 
-def preload_path(hass, song_id, bitrate=128):
-    name = f"{_safe_song_id(song_id)}_{int(bitrate or 128)}.mp3"
+def preload_path(hass, song_id, bitrate=320):
+    name = f"{_safe_song_id(song_id)}_{int(bitrate or 320)}.mp3"
     return os.path.join(hass.config.path(PRELOAD_DIR), name)
 
 
@@ -176,11 +177,13 @@ def _looks_like_mp3(data):
     )
 
 
-# 上层转码链路（lxserver + 静态 ffmpeg）在解析天翼云盘直链域名失败时，会先写
-# HTTP 200 再输出 0 字节，导致音箱报「播放失败」。预载与实时流都按这个顺序降级：
-# 默认码率 -> 320k（maxBitRate>=320 时 lxserver 不转码，直接代理 OpenList 缓存）
-# -> raw（原始文件）。只缓存合法的 mp3，不把 flac 冒充成 .mp3。
-PRELOAD_FALLBACKS = [(False, None), (False, 320), (True, None)]
+# lxserver 的 maxBitRate 是「上限 + 向下兼容降级」：请求 320k 会在 ≤320k 内
+# 选最优可用档（有 320k 取 320k，只有 128k 降到 128k），且不会触发 ffmpeg
+# 转码（isQualityOverCap 仅在实测音质 > 上限时才为真）。因此默认直接请求
+# 320k 封顶，既避开 128k 请求在有 320k 源时强制转码的旧问题，也免去每首歌
+# 先撞一次转码再重试的首播延迟。raw（原始 FLAC）仅留 fmt=raw 手动调试，
+# 不作为自动兜底（小爱多款机型不支持 FLAC）。只缓存合法的 mp3。
+PRELOAD_FALLBACKS = [(False, 320)]
 
 
 async def prefetch_song(hass, cfg, song):
@@ -193,7 +196,7 @@ async def prefetch_song(hass, cfg, song):
     song_id = str(song.get("id") or "")
     if not song_id:
         return False
-    bitrate = int(cfg.get("stream_bitrate", 128) or 128)
+    bitrate = int(cfg.get("stream_bitrate", 320) or 320)
     inflight = hass.data.setdefault(DOMAIN, {}).setdefault("_preload_inflight", set())
     if song_id in inflight:
         return False
@@ -452,14 +455,15 @@ class XiaomiVoiceBridgeStreamView(HomeAssistantView):
         fmt = (request.query.get("fmt") or "").strip().lower()
         raw = fmt == "raw"
         bitrate = int(fmt) if (fmt.isdigit() and not raw) else None
-        default_bitrate = int(cfg.get("stream_bitrate", 128) or 128)
+        default_bitrate = int(cfg.get("stream_bitrate", 320) or 320)
         # Range passthrough: some speakers probe with Range; force transcode bitrate works with ranges
         headers = {}
         rng = request.headers.get("Range")
         if rng:
             headers["Range"] = rng
-        # 若客户端指定了 fmt，就只按该格式；否则按「默认码率 -> 320k -> raw」依次降级，
-        # 避免上游转码返回 200 空 body 时直接 502 让音箱播报「播放失败」。
+        # 若客户端指定了 fmt，就只按该格式；否则按 PRELOAD_FALLBACKS（320k 封顶，
+        # lxserver 向下兼容降级、不触发转码）取流，避免请求 128k 在有 320k 源时
+        # 强制走 ffmpeg 转码链路。
         if raw:
             candidates = [(True, None)]
         elif bitrate is not None:
