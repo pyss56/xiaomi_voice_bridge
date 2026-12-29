@@ -653,6 +653,14 @@ PARSE_TIME_SCHEMA = vol.Schema({
     vol.Optional("now"): cv.string,
 })
 
+# 文字助手面板的 AI 意图理解：只做分类与槽位抽取，不执行任何设备操作
+UNDERSTAND_INTENT_SCHEMA = vol.Schema({
+    vol.Required("text"): cv.string,
+    vol.Optional("history", default=[]): vol.Any(cv.string, list),
+    vol.Optional("rooms", default=[]): vol.Any(cv.string, list),
+    vol.Optional("speakers", default=[]): vol.Any(cv.string, list),
+})
+
 # ---- 控制台用的歌单 / 播放控制服务 ------------------------------------------
 # 面板（floorplan.html）直接调这三个服务，避免在前端重复实现 Subsonic 与 ubus。
 PLAY_PLAYLIST_SCHEMA = vol.Schema({
@@ -927,6 +935,13 @@ async def _handle_parse_time(call: ServiceCall) -> dict:
     return parse(call.data["text"], now)
 
 
+async def _handle_understand_intent(call: ServiceCall) -> dict:
+    """AI 意图理解：把用户输入解析为严格结构化意图，供面板分流；不碰设备。"""
+    from . import assistant_intent
+
+    return await assistant_intent.understand(call.hass, _get_config(call.hass), dict(call.data))
+
+
 def _as_list(value):
     if isinstance(value, (list, tuple)):
         return [str(x) for x in value if x]
@@ -1024,6 +1039,13 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         hass.services.async_register(
             DOMAIN, "parse_time", _handle_parse_time,
             schema=PARSE_TIME_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
+    # 文字助手面板的 AI 意图理解层（先理解再路由，规则仅作降级兜底）
+    if not hass.services.has_service(DOMAIN, "understand_intent"):
+        hass.services.async_register(
+            DOMAIN, "understand_intent", _handle_understand_intent,
+            schema=UNDERSTAND_INTENT_SCHEMA,
             supports_response=SupportsResponse.ONLY,
         )
     # 控制台（floorplan.html）直接调用的歌单/播放控制服务

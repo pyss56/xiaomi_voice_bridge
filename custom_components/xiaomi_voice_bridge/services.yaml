@@ -334,3 +334,28 @@ get_queue:
       required: true
       selector:
         text:
+understand_intent:
+  name: 文字助手意图理解（AI）
+  description: 调大模型把用户输入解析为结构化意图（qa/state/control/music/hint）与槽位，只读理解，不执行任何设备操作；失败返回 ok=false 由调用方降级。
+  fields:
+    text:
+      name: 用户输入
+      required: true
+      selector:
+        text:
+    history:
+      name: 最近对话
+      description: 近几轮「用户/助手」文本列表，仅用于理解指代
+      required: false
+      selector:
+        object:
+    rooms:
+      name: 可选房间名
+      required: false
+      selector:
+        object:
+    speakers:
+      name: 可点名音箱
+      required: false
+      selector:
+        object:
