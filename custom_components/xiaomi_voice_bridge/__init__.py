@@ -67,11 +67,11 @@ DEFAULT_CONFIG = {
     "llm_enabled": True,            # 总开关：关掉后所有 LLM 路径都不介入
     "llm_mood_enabled": True,       # 情绪兜底："心情低落帮我放歌" -> 生成歌单
     "llm_miss_enabled": True,       # 点歌无匹配 -> LLM 从候选里挑，替代取第一个
-    "llm_mode": "ha_oneapi",        # ha_oneapi=复用 HA 的 one-api；custom=自建端点
-    "llm_base_url": "",             # custom 模式下手填；ha_oneapi 模式下忽略
-    "llm_api_key": "",              # 留空则复用 HA 的 key
-    "llm_source": "",               # 跟随哪个 extended_openai_conversation 条目（空 = 自动第一个）
-    "llm_model": "",                # 自建模式下手填；留空 = 用端点默认模型
+    # 1.16.0：直连 OpenAI 兼容端点；旧版 ha_oneapi / llm_source 已由
+    # _migrate_llm_endpoint 一次性迁入下面三个字段，不再软引用其他 LLM 集成。
+    "llm_base_url": "",             # OpenAI 兼容地址（如 https://.../v1）
+    "llm_api_key": "",              # 该端点的 API Key
+    "llm_model": "",                # 留空 = 用端点默认模型
     "llm_persona_name": "",         # 大模型自称（如 小智）；留空 = 家庭音乐助手
     "llm_timeout_sec": 8.0,
     # 1.11.0：非点歌请求优先走 HA 官方对话代理（LiteLLM → one-api + AI tools）
@@ -1124,6 +1124,8 @@ _RETIRED_CONFIG_KEYS = (
     "home_window_min", "members",
     # 1.9.0：洗衣机节并入家电控制，旧洗衣机配置成死数据（读侧已由 appliance_devices 接管）。
     "washer_enabled", "washer_devices", "default_program", "program_entity",
+    # 1.16.0：移除 extended_openai_conversation 软依赖；凭据已迁入本条目。
+    "llm_mode", "llm_source",
 )
 
 
@@ -1145,6 +1147,79 @@ def _strip_retired_config(hass, entry) -> None:
     _LOGGER.info("xiaomi_voice_bridge: 清理已移除模块的残留配置键: %s", ", ".join(stale))
 
 
+# 1.16.0：旧版 llm_mode=ha_oneapi / llm_source 借读这个集成的 config entry。
+_LLM_SOURCE_DOMAIN = "extended_openai_conversation"
+
+
+def _migrate_llm_endpoint(hass, entry) -> None:
+    """把旧版软引用的 LLM 端点/密钥一次性迁入本条目，并清掉旧字段。
+
+    兼容三种旧配置：
+      - llm_mode=ha_oneapi + llm_source=<对方 entry_id>：只取指定条目；
+      - llm_mode=ha_oneapi + llm_source=''：自动取对方第一个有凭据的条目；
+      - 已经手填 llm_base_url / llm_api_key：不覆盖已有值。
+    找不到对方条目时不清空已有手填值，只打警告并要求手填，迁移本身幂等。
+    """
+    options = dict(getattr(entry, "options", None) or {})
+    if "llm_mode" not in options and "llm_source" not in options:
+        return
+    mode = str(options.get("llm_mode") or "").strip().lower()
+    source = str(options.get("llm_source") or "").strip()
+    base = str(options.get("llm_base_url") or "").strip().rstrip("/")
+    key = str(options.get("llm_api_key") or "").strip()
+    model = str(options.get("llm_model") or "").strip()
+
+    if mode in ("", "ha_oneapi") and (not base or not key):
+        candidates = []
+        try:
+            candidates = list(hass.config_entries.async_entries(_LLM_SOURCE_DOMAIN) or [])
+        except Exception as err:  # noqa: BLE001 - 单测/未初始化时可能没有 config_entries
+            _LOGGER.debug("xiaomi_voice_bridge: LLM source lookup failed: %s", err)
+        if source:
+            picked = [e for e in candidates if str(getattr(e, "entry_id", "")) == source]
+            if picked:
+                candidates = picked
+            else:
+                _LOGGER.warning(
+                    "xiaomi_voice_bridge: 旧 LLM 数据源条目 %s 已不存在，改为自动选择",
+                    source,
+                )
+        for other in candidates:
+            data = dict(getattr(other, "data", None) or {})
+            if not base:
+                base = str(data.get("base_url") or "").strip().rstrip("/")
+            if not key:
+                key = str(data.get("api_key") or "").strip()
+            if not model or model == "default":
+                other_model = str(data.get("model") or "").strip()
+                if other_model:
+                    model = other_model
+            if base and key:
+                break
+        if base and key:
+            options["llm_base_url"] = base
+            options["llm_api_key"] = key
+            if model:
+                options["llm_model"] = model
+            _LOGGER.info(
+                "xiaomi_voice_bridge: 已将 LLM 端点/密钥迁移到本条目（来源：%s），"
+                "不再依赖 %s 集成",
+                source or "自动选择", _LLM_SOURCE_DOMAIN,
+            )
+        else:
+            _LOGGER.warning(
+                "xiaomi_voice_bridge: 未从 %s 找到可迁移的 LLM 端点/密钥；"
+                "请在「AI 助手」里手填 API 地址与 Key",
+                _LLM_SOURCE_DOMAIN,
+            )
+
+    options.pop("llm_mode", None)
+    options.pop("llm_source", None)
+    hass.config_entries.async_update_entry(entry, options=options)
+    store = hass.data.setdefault(DOMAIN, {})
+    store["config"] = {**(getattr(entry, "data", None) or {}), **options}
+
+
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     """Set up the single config entry.
 
@@ -1155,6 +1230,7 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     hass.data.setdefault(DOMAIN, {})
     if _entry_kind(entry) == "main":
         await _async_migrate_legacy_entries(hass, entry)
+    _migrate_llm_endpoint(hass, entry)
     _strip_retired_config(hass, entry)
     hass.data[DOMAIN]["config"] = {**entry.data, **entry.options}
     hass.data[DOMAIN]["_config_entry_id"] = entry.entry_id

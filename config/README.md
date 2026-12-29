@@ -9,7 +9,7 @@
 绝大多数配置应直接写在 HA「设置 → 设备与服务 → Xiaomi Voice Bridge → 配置」的集成条目里：
 
 - **语音点歌**：Subsonic / Navidrome / lxserver 地址与账号、音箱实体列表、`local_host`、点歌关键词。
-- **AI 助手**：LLM 开关、数据源（软引用 `extended_openai_conversation` 条目）、API 地址 / Key / 模型、自称、关键词白名单 / 黑名单 / 优先级。
+- **AI 助手**：LLM 开关、OpenAI 兼容 API 地址 / Key / 模型（直连 `/chat/completions`，不依赖其他 LLM 集成）、自称、关键词白名单 / 黑名单 / 优先级。1.15.x 的旧数据源配置会在升级时自动迁入本条目。
 - **家电控制**（默认关闭，需在「更多功能」添加）：总开关、控制模式（放行 / 接管）、设备清单、实体、语音别名、类型（普通家电 / 洗衣机）、高级 JSON。
 
 这些值保存在 HA 本地 `.storage`，不会进入本仓库。

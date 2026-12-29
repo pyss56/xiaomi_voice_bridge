@@ -789,42 +789,17 @@ _LLM_MISSING_WARNED = False
 
 
 def _llm_settings(hass, cfg):
-    """LLM 端点/密钥/模型，按 ``llm_mode`` 两种模式取：
+    """LLM 端点/密钥/模型，直接读本集成条目里的 ``llm_base_url`` / ``llm_api_key`` / ``llm_model``。
 
-    - ``ha_oneapi``（默认）：借读 HA 的 ``extended_openai_conversation``（one-api）
-      条目，凭据不复制，只在使用时读。``llm_source`` 选跟随哪个条目（空=自动第一个）。
-    - ``custom``：只用条目里手填的 ``llm_base_url`` / ``llm_api_key`` / ``llm_model``，
-      完全不碰 HA 的 one-api——用于自建/第三方 OpenAI 兼容端点。
+    1.16.0 起不再软引用 ``extended_openai_conversation``：升级时由
+    ``_migrate_llm_endpoint`` 把旧数据源的端点/密钥一次性迁入本条目。
+    实际请求由 ``_llm_request`` 直接 POST OpenAI 兼容的 ``/chat/completions``，
+    不经过 HA conversation agent，也不需要 litellm。
     """
-    from . import site_config
-
     cfg = cfg or {}
-    mode = str(cfg.get("llm_mode") or "ha_oneapi").strip().lower()
-    if mode == "custom":
-        base = str(cfg.get("llm_base_url") or "").strip().rstrip("/")
-        key = str(cfg.get("llm_api_key") or "").strip()
-        model = str(cfg.get("llm_model") or "default").strip() or "default"
-        return base, key, model
-
-    # ha_oneapi：完全从 HA 的 extended_openai_conversation 借读，忽略手填字段。
-    base = key = ""
-    model = "default"
-    try:
-        for entry in site_config.source_candidates(
-            hass, "extended_openai_conversation", cfg.get("llm_source")
-        ):
-            data = dict(getattr(entry, "data", None) or {})
-            if not base:
-                base = str(data.get("base_url") or "").strip().rstrip("/")
-            if not key:
-                key = str(data.get("api_key") or "").strip()
-            entry_model = str(data.get("model") or "").strip()
-            if entry_model and model == "default":
-                model = entry_model
-            if base and key:
-                break
-    except Exception as err:  # noqa: BLE001 - config entry lookup is best effort
-        _LOGGER.debug("xiaomi_voice_bridge ai_music: config entry lookup failed: %s", err)
+    base = str(cfg.get("llm_base_url") or "").strip().rstrip("/")
+    key = str(cfg.get("llm_api_key") or "").strip()
+    model = str(cfg.get("llm_model") or "default").strip() or "default"
     return base, key, model
 
 
@@ -837,10 +812,9 @@ async def _llm_request(hass, cfg, messages, temperature=0.4, tools=None):
         if not _LLM_MISSING_WARNED:
             _LLM_MISSING_WARNED = True
             _LOGGER.warning(
-                "xiaomi_voice_bridge ai_music: LLM 端点/密钥缺失——当前模式 %s；"
-                "ha_oneapi 需 HA 的 extended_openai_conversation 配好端点/密钥，"
-                "custom 需在「AI 助手」里手填 API 地址与 Key。LLM 功能暂不介入",
-                str((cfg or {}).get("llm_mode") or "ha_oneapi"),
+                "xiaomi_voice_bridge ai_music: LLM 端点/密钥缺失——"
+                "请在「AI 助手」里手填 API 地址与 Key（旧数据源配置会在升级时自动迁移）。"
+                "LLM 功能暂不介入",
             )
         return None
     timeout = 8.0

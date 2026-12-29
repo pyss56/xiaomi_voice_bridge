@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-29 — 1.16.0
+
+移除 `extended_openai_conversation` 软依赖：LLM 端点改为本条目自持、直连 OpenAI 兼容 `/chat/completions`。
+
+- `__init__.py`：新增 `_migrate_llm_endpoint`，升级时从原 `llm_mode=ha_oneapi` / `llm_source` 指向的条目一次性迁移 `base_url` / `api_key` / `model` 到本条目，清除 `llm_mode` / `llm_source`；找不到旧数据源时告警提醒手填，不覆盖已有手填值，迁移幂等。
+- `ai_music.py`：`_llm_settings` 只读本条目 `llm_base_url` / `llm_api_key` / `llm_model`，不再枚举其他集成的 config entry；请求仍由 `_llm_request` 直连 `POST {base}/chat/completions`。
+- `config_flow.py` / `strings.json` / `translations/`：删除「LLM 模式」与「数据源」下拉，字段说明改为直连端点；`site_config` 的通用数据源工具保留但不再指向具体 LLM 集成。
+- 配套的「官方对话代理」（`llm_assist_agent`，如 `conversation.agens_flash`）不受影响，仍走 HA conversation agent，失败时回退直连端点。
+
 ## 2026-12-28 — 1.15.0
 
 电视投屏：控制/跳转按设备维度定位，未指定电视时按音箱所在房间找电视。

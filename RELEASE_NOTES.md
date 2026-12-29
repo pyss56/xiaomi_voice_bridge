@@ -1,3 +1,11 @@
+## 1.16.0 — 移除 extended_openai_conversation 依赖 + 旧配置自动迁移
+
+音桥直连 OpenAI 兼容 `/chat/completions` 的能力原本就有，只是端点/密钥借读自 `extended_openai_conversation` 的 config entry；而其 `conversation.extended_openai_conversation` 代理实体并未被任何 pipeline、自动化或脚本引用。本版把这份软引用彻底去掉，配置迁移自动化完成。
+
+- **升级即迁移**：`async_setup_entry` 检测旧 `llm_mode` / `llm_source`，按原选定条目（或自动第一个）读取 `base_url` / `api_key` / `model` 写入本集成 options，然后清掉旧字段；已手填的端点/密钥不被覆盖；旧数据源缺失时告警提醒手填。重启 HA 后即可从 HA 删除 `extended_openai_conversation` 集成。
+- **界面简化**：「AI 助手」不再有「LLM 模式 / 数据源」下拉，直接填写 API 地址、Key、模型名。
+- **边界不变**：点歌解析、情绪歌单、知识问答仍由音桥直连端点完成；「官方对话代理」（如 `conversation.agens_flash`）仍是独立可选路径，需 HA 侧 `litellm` 集成提供，失败时回退直连。
+
 ## 1.13.1 — 修复歌单切歌播放失败 + 播放页队列显示 + 320k 封顶码率策略
 
 修复 lxserver 上游转码偶发返回「HTTP 200 + 0 字节」导致的音箱「播放失败」，并把默认取流策略改为 320k 封顶以从源头绕开转码链路。

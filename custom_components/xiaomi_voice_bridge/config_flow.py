@@ -111,33 +111,6 @@ def _as_bitrate(value):
         return int(DEFAULT_CONFIG["stream_bitrate"])
 
 
-def _source_field(hass, domain, field, current):
-    """「数据源」下拉：空值 = 自动，其余是对方集成条目的 entry_id。
-
-    凭据（端点/密钥、路由地址/令牌）仍只存在对方集成里，这里只选跟随谁，
-    避免同一份配置在插件里再存一遍。
-    """
-    from . import site_config
-
-    options = site_config.source_options(hass, domain)
-    values = {o["value"] for o in options}
-    selected = str((current or {}).get(field) or "")
-    if selected not in values:
-        # 选定的条目已被删除：回显「自动」，免得表单打开就是个不存在的值。
-        selected = ""
-
-    # 注意：这里只能用「裸」selector 作为校验器。外面再套 vol.All(_clean, ...)
-    # 会让前端拿不到 schema —— HA 要把 schema 序列化成文本框/下拉描述，
-    # 遇到裸函数会抛 ValueError: unable to serialize schema（条目点进去直接 500）。
-    # 代价：如果表单打开期间条目恰好被删，提交会报 "not a valid option"；
-    # 重新打开表单就是「自动」，比整页打不开好。
-    return {
-        vol.Optional(field, default=selected): selector.SelectSelector(
-            selector.SelectSelectorConfig(options=options, mode="dropdown")
-        )
-    }
-
-
 def _llm_schema(current, hass):
     """Schema for the AI assistant section of the options flow."""
     cur = {**DEFAULT_CONFIG, **(current or {})}
@@ -145,21 +118,11 @@ def _llm_schema(current, hass):
     # 用户字段里残留的内置表快照剥掉，表单只显示用户自己加的额外词。
     kw = _keyword_options(current)
     cur.update(kw)
-    mode = str(cur.get("llm_mode") or "ha_oneapi")
-    if mode not in ("ha_oneapi", "custom"):
-        mode = "ha_oneapi"
     return vol.Schema({
         vol.Optional("llm_enabled", default=bool(cur["llm_enabled"])): bool,
         vol.Optional("llm_mood_enabled", default=bool(cur["llm_mood_enabled"])): bool,
         vol.Optional("llm_miss_enabled", default=bool(cur["llm_miss_enabled"])): bool,
-        # 两种模式：ha_oneapi=复用 HA 的 AI 助手；custom=自建 OpenAI 兼容端点。
-        vol.Optional("llm_mode", default=mode): selector.SelectSelector(
-            selector.SelectSelectorConfig(options=[
-                selector.SelectOptionDict(value="ha_oneapi", label="跟随 HA 的 AI 助手（推荐）"),
-                selector.SelectOptionDict(value="custom", label="自建端点（手填地址与 Key）"),
-            ], mode="dropdown")
-        ),
-        **_source_field(hass, "extended_openai_conversation", "llm_source", cur),
+        # 1.16.0：直连 OpenAI 兼容端点，旧版数据源软引用已迁移到这三个字段。
         vol.Optional("llm_base_url", default=cur.get("llm_base_url", "")): str,
         vol.Optional("llm_api_key", default=cur.get("llm_api_key", "")): selector.selector(
             {"text": {"type": "password"}}
