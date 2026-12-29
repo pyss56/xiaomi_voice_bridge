@@ -336,7 +336,7 @@ get_queue:
         text:
 understand_intent:
   name: 文字助手意图理解（AI）
-  description: 调大模型把用户输入解析为结构化意图（qa/state/control/music/hint）与槽位，只读理解，不执行任何设备操作；失败返回 ok=false 由调用方降级。
+  description: 调大模型把用户输入解析为结构化意图（qa/state/control/music/hint/device_info）与槽位，只读理解，不执行任何设备操作；device_info 由设备注册表查型号作答；失败返回 ok=false 由调用方降级。
   fields:
     text:
       name: 用户输入
