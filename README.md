@@ -27,7 +27,7 @@ Home Assistant 自定义集成，把小爱音箱的语音指令桥接到 HA 自�
 | 依赖 | 解锁的功能 | 不装会怎样 |
 | --- | --- | --- |
 | OpenAI 兼容 API 端点（在「AI 助手」里填地址与 Key，直连 `/chat/completions`） | AI 助手的情绪歌单 / 挑歌 / 问答 | LLM 相关路径自动停用，点歌仍走关键词 + 搜索结果第一条 |
-| HA 内置 `litellm` 集成 + 带 AI tools 的对话代理（1.11.0，如 `conversation.agens_flash`） | 家居控制 / 状态查询 / 自我介绍 / 闲聊走 HA 官方 AI tools | 不配或代理不可用时回退直连 one-api 的纯文本路径 |
+| HA Assist 首选引擎（1.17.0 起自动跟随，通常由 `litellm` 提供） | 家居控制 / 状态查询 / 自我介绍 / 闲聊走 HA 官方对话代理 | 不配或代理不可用时回退直连 one-api 的纯文本路径 |
 | `midea` / `midealocal` 集成 | 家电控制里洗衣机设备的程序（需在详情页 JSON 填 `washer_device_id`） | 洗衣机程序不可用，其它家电（灯 / 空调 / 窗帘…）用 HA 原生实体即可 |
 | HA 里已配置的灯 / 空调 / 窗帘 / 开关等实体 | 「家电控制」按设备聚合枚举供勾选（每台一行） | 勾不到设备，家电控制形同关闭 |
 
@@ -88,7 +88,7 @@ Home Assistant 自定义集成，把小爱音箱的语音指令桥接到 HA 自�
 | 类型 | 例子 | 走向 |
 | --- | --- | --- |
 | 点歌 / 听歌 / 情绪放歌 | 播放七里香 / 推荐几首歌 / 心情不好放歌 | 直连 one-api，返回 JSON `{reply, songs}`，可推 Subsonic 歌 |
-| 家居控制 / 状态查询 / 自我介绍 / 闲聊 | 打开客厅电视插座 / 书房温湿度多少 / 你是谁 | HA 官方对话代理 `conversation.process`（默认 `conversation.agens_flash`，LiteLLM → one-api + Device control）；超时 / 报错 / 关闭时回退直连 |
+| 家居控制 / 状态查询 / 自我介绍 / 闲聊 | 打开客厅电视插座 / 书房温湿度多少 / 你是谁 | HA 官方对话代理 `conversation.process`（1.17.0 起默认取 Assist 首选引擎，可显式填 `llm_assist_agent` 覆盖）；超时 / 报错 / 关闭时回退直连 |
 | 知识问句 | 欢迎来龙餐馆讲的什么故事 / 今天有什么新闻 | 桥先用 360 搜索（失败用 Bing），把结果交给直连模型总结，`songs` 强制为空；搜索失败播固定话术不放歌 |
 
 **为什么顺序是这样**：白名单放在点歌之前，这样「帮我看看周杰伦的晴天是哪年的」进 LLM 而不是被当成点歌；家电接管要求「明确开关动作 + 勾选别名」才算命中，《闹钟》《天气预报》这类歌名不会被误控；黑名单放在点歌之后，这样歌名不会被「提醒 / 天气」吞掉。一句话同时命中黑白名单时，由 `llm_keyword_priority`（默认白名单优先）裁决。
@@ -339,7 +339,7 @@ triggers:
 
 ### 官方 AI tools 调用
 
-- `assist_enabled(cfg)` / `assist_agent_id(cfg)`：读取 `llm_assist_enabled` / `llm_assist_agent`，后者为空时用 `ASSIST_AGENT_DEFAULT`。
+- `assist_enabled(cfg)` / `assist_agent_id(cfg)` / `preferred_assist_agent(hass)`：读取 `llm_assist_enabled` / `llm_assist_agent`；`llm_assist_agent` 留空时不写死任何具体 agent 实体 id，运行时读取 HA Assist 首选管道的 `conversation_engine`，因此更换 LLM URL、模型编码或代理只需在 HA 界面操作。
 - `_ask_assist_agent(hass, command, cfg)`：
   - `hass.services.async_call("conversation", "process", data, blocking=True, return_response=True)`；
   - `data = {"text": command, "agent_id": agent_id}`，会话复用后再加 `conversation_id`；
@@ -361,7 +361,7 @@ triggers:
 
 ### 配置定义与测试
 
-- `__init__.py` 的 `DEFAULT_CONFIG` 新增：`llm_assist_enabled: True`、`llm_assist_agent: "conversation.agens_flash"`、`llm_assist_timeout_sec: 15.0`、`llm_reply_max_chars: 120`；
+- `__init__.py` 的 `DEFAULT_CONFIG` 新增：`llm_assist_enabled: True`、`llm_assist_agent: ""`（跟随 Assist 首选引擎）、`llm_assist_timeout_sec: 15.0`、`llm_reply_max_chars: 120`；
 - `config_flow.py` 的 AI 助手表单新增 `llm_assist_enabled`（布尔）与 `llm_assist_agent`（字符串）字段；`translations/zh-Hans.json` 与 `en.json` 补充对应文案；
 - 离线测试：`_test_ai_music_logic.py` 覆盖路由纯函数（音乐 / 家居 / 知识 / 自我介绍）、`split_speech_text`、`clean_spoken_text`、官方代理调用与失败回退、`source=assist` 不套假确认、分段播报与抢占取消等；纯假对象即可运行，不访问网络或真实 HA。
 

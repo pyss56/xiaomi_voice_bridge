@@ -76,7 +76,7 @@ DEFAULT_CONFIG = {
     "llm_timeout_sec": 8.0,
     # 1.11.0：非点歌请求优先走 HA 官方对话代理（LiteLLM → one-api + AI tools）
     "llm_assist_enabled": True,
-    "llm_assist_agent": "conversation.agens_flash",
+    "llm_assist_agent": "",
     "llm_assist_timeout_sec": 15.0,
     "llm_reply_max_chars": 120,
     # 1.8.3：内置闭嘴词表整体开关。开=代码里的 BUILTIN_QUIET_MARKERS 生效；

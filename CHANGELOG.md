@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-29 — 1.17.0
+
+去掉对具体 conversation agent 实体 id 的硬编码，LLM 代理选择统一跟随 HA Assist 首选引擎。
+
+- `ai_music.py`：`ASSIST_AGENT_DEFAULT` 由 `"conversation.agens_flash"` 改为空；新增 `preferred_assist_agent(hass)` 读取 `assist_pipeline` 首选管道的 `conversation_engine`；`llm_assist_agent` 留空时自动跟随，仍可显式指定覆盖。
+- `__init__.py` / `config_flow.py` / `translations/`：默认值与界面文案同步改为「留空 = 跟随 HA Assist 首选引擎」。
+- 更换 LLM URL、模型编码或对话代理时，只需在 HA 侧修改对应集成 / 首选管道，无需改本插件代码。
+
 ## 2026-12-29 — 1.16.0
 
 移除 `extended_openai_conversation` 软依赖：LLM 端点改为本条目自持、直连 OpenAI 兼容 `/chat/completions`。

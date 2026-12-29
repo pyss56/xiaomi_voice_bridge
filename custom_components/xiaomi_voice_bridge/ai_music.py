@@ -135,7 +135,7 @@ SEARCH_ANSWER_HINT = (
 # 工具集）。官方 tools 的“大脑”仍然可以是 one-api：LiteLLM 只是把 one-api 端点
 # 接成 conversation agent，再挂上 HA 的 AI tools。代理不可用时回退到旧的直连
 # one-api 路径，保证功能不中断。
-ASSIST_AGENT_DEFAULT = "conversation.agens_flash"
+ASSIST_AGENT_DEFAULT = ""
 ASSIST_TIMEOUT_SEC_DEFAULT = 15.0
 ASSIST_CONV_TTL_SEC = 600.0
 REPLY_MAX_CHARS_DEFAULT = 120
@@ -192,7 +192,26 @@ def assist_enabled(cfg):
 
 
 def assist_agent_id(cfg):
+    """Configured agent id; empty means follow the HA Assist preferred pipeline."""
     return str((cfg or {}).get("llm_assist_agent") or ASSIST_AGENT_DEFAULT).strip()
+
+
+def preferred_assist_agent(hass):
+    """Resolve the conversation engine of the HA Assist preferred pipeline.
+
+    Keeps the bridge free of hard-coded conversation agent entity ids: changing
+    the LLM URL / model / agent in HA UI takes effect without touching this code.
+    Returns '' when assist_pipeline is unavailable.
+    """
+    if hass is None:
+        return ""
+    try:
+        from homeassistant.components.assist_pipeline.pipeline import async_get_pipeline
+
+        pipeline = async_get_pipeline(hass)
+        return str(getattr(pipeline, "conversation_engine", "") or "").strip()
+    except Exception:  # noqa: BLE001 - graceful fallback to direct LLM
+        return ""
 
 
 def looks_like_music_request(command, cfg=None):
@@ -1099,7 +1118,7 @@ async def _ask_assist_agent(hass, command, cfg):
     """
     if hass is None or not assist_enabled(cfg):
         return None
-    agent_id = assist_agent_id(cfg)
+    agent_id = assist_agent_id(cfg) or preferred_assist_agent(hass)
     if not agent_id:
         return None
     services = getattr(hass, "services", None)

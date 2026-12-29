@@ -134,7 +134,7 @@ def _llm_schema(current, hass):
         # 1.11.0：非点歌请求走 HA 官方对话代理（AI tools）。代理实体通常由
         # LiteLLM 集成提供（其上游仍是 one-api），不可用时自动回退直连。
         vol.Optional("llm_assist_enabled", default=bool(cur.get("llm_assist_enabled", True))): bool,
-        vol.Optional("llm_assist_agent", default=str(cur.get("llm_assist_agent") or "conversation.agens_flash")): str,
+        vol.Optional("llm_assist_agent", default=str(cur.get("llm_assist_agent") or "")): str,
         vol.Optional("llm_keyword_whitelist", default=cur["llm_keyword_whitelist"]): str,
         # 1.8.3：内置闭嘴词表整体开关（家电/闲聊/小爱原生指令）。整表只能开或关，
         # 不逐个词暴露 —— 某台设备不认其中某个说法时，关掉整表再自己补词。
