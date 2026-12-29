@@ -323,6 +323,8 @@ def queue_state(hass, speaker):
             "duration": s.get("duration", 0),
         })
     pos = int(queue.get("pos", 0))
+    cur = out[pos] if 0 <= pos < len(out) else {}
+    seen_dur = queue.get("_seen_dur")
     return {
         "ok": True,
         "name": str(queue.get("playlist_name") or ""),
@@ -330,6 +332,10 @@ def queue_state(hass, speaker):
         "pos": pos,
         "total": len(out),
         "songs": out,
+        # 2 秒级 ubus 实时进度/状态，供播放页绕过米家云 ~30s 轮询滞后
+        "position": float(queue.get("_last_pos") or 0),
+        "duration": float(seen_dur or cur.get("duration") or 0),
+        "status": int(queue.get("_last_status")) if queue.get("_last_status") is not None else -1,
     }
 
 

@@ -1,3 +1,7 @@
+## 1.17.1 — get_queue 补齐实时进度字段
+
+播放页队列在播时优先使用 `get_queue` 返回的 `position` / `duration` / `status`（来自 ubus 2 秒级轮询），不再干等米家云约 30s 的媒体属性刷新；无队列或字段缺失时前端自动回退 HA 属性。
+
 ## 1.17.0 — 去除 conversation agent 实体 id 硬编码
 
 音桥不再写死 `conversation.agens_flash`：`llm_assist_agent` 留空时自动读取 HA Assist 首选管道的 `conversation_engine`。更换 LLM 地址、模型编码或对话代理都在 HA 界面完成，插件代码零改动；需要钉死某个代理时仍可显式填写实体 id。

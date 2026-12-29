@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-29 — 1.17.1
+
+补齐 `get_queue` 实时进度字段，配合播放页 2 秒级状态刷新。
+
+- `playlist_player.py`：`queue_state()` 返回 `position`（ubus 2s 级进度）、`duration`（优先 `_seen_dur`，回退当前曲目时长）、`status`（末次播放状态码，缺失为 `-1`）；前端播放页在队列在播时优先用这些字段，绕过米家云约 30s 的轮询滞后。
+
 ## 2026-12-29 — 1.17.0
 
 去掉对具体 conversation agent 实体 id 的硬编码，LLM 代理选择统一跟随 HA Assist 首选引擎。
