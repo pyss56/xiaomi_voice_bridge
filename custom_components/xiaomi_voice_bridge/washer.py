@@ -109,7 +109,7 @@ WASHER_START_SCHEMA = vol.Schema(
         vol.Optional("water_level"): cv.string,
         vol.Optional("dry_run", default=False): cv.boolean,
         vol.Optional("force", default=False): cv.boolean,
-        vol.Optional("power_delay", default=5): vol.All(
+        vol.Optional("power_delay", default=1.0): vol.All(
             vol.Coerce(float), vol.Range(min=0, max=60)
         ),
         vol.Optional("device_id"): vol.Coerce(int),
@@ -191,27 +191,29 @@ def _overrides(data: dict) -> dict:
     return out
 
 
-# 机器刚上电/刚被唤醒时会先「称重」（progress=weight）。这段时间里下发的
-# start 帧虽然带 program，机器却不采纳，会沿用面板里记忆的程序，于是"桥说
-# 混合洗、机器跑棉麻 / 跑超长时间"。人在面板上操作之所以正常，是因为人是等
-# 称重结束（滚筒转几下、显示重量）之后才按启动。所以桥必须等称重结束。
-_WEIGHING_PROGRESS = {"weight"}
-# 称重可能持续数十秒到一两分钟（05:50 实测 30s 时仍为 weight，旧值 30s 超时后
-# 仍强行下发 start，机器沿用旧程序跑成「标准洗」）。给足等待时间；若超时仍未
-# 离开称重，宁可中止并提示，也不在称重期间下发 start（否则 program 会被丢弃）。
-READY_TIMEOUT = 120.0
+# 关于「称重」：这台机器的 progress 在上电后立刻变成 weight，并且会一直保持
+# 到进水/洗涤开始（start 后约 100 秒才变成 wash）。它并不是一个「称重结束再
+# 按启动」的前置阶段。历史成功记录（12-21 ~ 12-30 共 20+ 次）都是开机后
+# 1~5 秒内下发 start（此时 progress 仍是 weight）并被机器接受；相反 12-31
+# 05:50 旧代码等 30 秒超时后才下发，机器已经临近待机超时，start 被丢弃并沿用
+# 记忆里的标准洗。所以这里只等机器确认上电（轮询 power/status），立即下发
+# start，绝不能等 progress 离开 weight。称重本身由机器控制；若衣物超重或门
+# 未关，机器会拒绝启动/报故障（status=fault），协议里没有称重数值或超重字段。
+READY_TIMEOUT = 8.0
+READY_POLL_INTERVAL = 0.2
 # 机器处于这些状态说明已经在洗（或暂停在洗），不能再下发 start。
 _RUNNING_STATUS = {"start", "pause"}
 
 
 async def _wait_until_ready(
     device, min_delay: float, timeout: float | None = None
-) -> str:
-    """Wait until the machine stops weighing, then allow a program to land.
+) -> tuple[str, str]:
+    """Wait for power-on acknowledgement, then return (status, progress).
 
-    Returns the last observed ``progress`` (for logging). Bails out early if
-    the machine starts running on its own, so the caller can re-check status
-    instead of blindly sending start on top of an active cycle.
+    Polls the attributes pushed by midealocal instead of sleeping a fixed
+    time. Returns as soon as the machine is powered and idle/standby, or as
+    soon as it is already running (caller decides how to handle). Raises on
+    fault state or when the machine never acknowledges power-on.
     """
     if timeout is None:
         timeout = READY_TIMEOUT
@@ -219,16 +221,28 @@ async def _wait_until_ready(
     began = loop.time()
     if min_delay > 0:
         await asyncio.sleep(min_delay)
-    last = ""
-    while loop.time() - began < timeout:
-        last = str(device.get_attribute("progress") or "")
-        status = str(device.get_attribute("status") or "")
-        if status in _RUNNING_STATUS:
-            return last
-        if last not in _WEIGHING_PROGRESS and status in ("standby", "idle"):
-            return last
-        await asyncio.sleep(0.5)
-    return last
+    last_status = ""
+    last_progress = ""
+    while True:
+        last_status = str(device.get_attribute("status") or "")
+        last_progress = str(device.get_attribute("progress") or "")
+        powered = bool(device.get_attribute("power"))
+        if last_status == "fault":
+            raise HomeAssistantError(
+                "洗衣机报故障（衣物超重/偏载、门未关等都可能触发），请处理后重试"
+            )
+        if last_status in _RUNNING_STATUS:
+            return last_status, last_progress
+        if powered and last_status == "delay":
+            raise HomeAssistantError("洗衣机处于预约延时状态，请先取消预约再启动")
+        if powered and last_status in ("standby", "idle"):
+            return last_status, last_progress
+        if loop.time() - began >= timeout:
+            raise HomeAssistantError(
+                "洗衣机开机后 %.0fs 内未确认就绪（status=%s），已取消启动"
+                % (timeout, last_status or "unknown")
+            )
+        await asyncio.sleep(READY_POLL_INTERVAL)
 
 
 def _build_payload(device, overrides: dict) -> bytes:
@@ -303,50 +317,37 @@ async def _handle_washer_start(hass: HomeAssistant, call: ServiceCall) -> dict:
     if status in _RUNNING_STATUS and not data.get("force"):
         raise HomeAssistantError("洗衣机正在运行或暂停中，先停止再重新启动")
 
-    raw_delay = data.get("power_delay", 5)
-    delay = float(5 if raw_delay is None else raw_delay)
+    raw_delay = data.get("power_delay", 1.0)
+    delay = float(1.0 if raw_delay is None else raw_delay)
     powered_on_here = False
     if not device.get_attribute("power"):
         # Attribute writes must happen AFTER power-on: the machine reports its
         # own settings right after being powered, which would overwrite them.
         device.set_attribute(attr="power", value=True)
         powered_on_here = True
-        # 开机只是第一步；真正能落地程序要等称重结束（见 _wait_until_ready）。
         _LOGGER.info(
-            "washer powered on, waiting for weighing to settle (min %.1fs)", delay
+            "washer power on sent, waiting for ack (min %.1fs)", delay
         )
-        ready_progress = await _wait_until_ready(device, min_delay=delay)
+        wait_delay = delay
     else:
-        # 已经开机，但可能是刚被别的指令唤醒、正在称重，同样要等。
-        ready_progress = await _wait_until_ready(
-            device, min_delay=min(delay, 2.0)
-        )
-    _LOGGER.info(
-        "washer ready: progress=%s status=%s", ready_progress,
-        device.get_attribute("status"),
-    )
-
-    # 等待期间可能被别的自动化/面板启动，再查一次，避免叠加成一轮超长洗涤。
-    status = str(device.get_attribute("status") or "")
-    if status in _RUNNING_STATUS and not data.get("force"):
-        raise HomeAssistantError(
-            "洗衣机已在运行（等待称重期间被启动），未重复下发"
-        )
-    # 超时后仍处于称重阶段：此时下发 start 会被机器丢弃 program（沿用机器记忆的
-    # 旧程序，如标准洗）。宁可中止也不启动错误程序；若刚才由本服务开机则关电。
-    if (ready_progress in _WEIGHING_PROGRESS or status not in ("standby", "idle")) and not data.get("force"):
+        wait_delay = 0.0
+    try:
+        status, ready_progress = await _wait_until_ready(device, min_delay=wait_delay)
+    except HomeAssistantError:
         if powered_on_here:
             try:
                 device.set_attribute(attr="power", value=False)
             except Exception as err:  # noqa: BLE001
                 _LOGGER.warning("washer abort power-off failed: %s", err)
-        _LOGGER.warning(
-            "washer not ready after %.0fs: progress=%s status=%s; abort start to avoid wrong program",
-            READY_TIMEOUT, ready_progress, status,
-        )
+        raise
+    _LOGGER.info(
+        "washer ready: status=%s progress=%s", status, ready_progress,
+    )
+
+    # 等待开机确认期间可能被别的自动化/面板启动，再查一次，避免叠加洗涤。
+    if status in _RUNNING_STATUS and not data.get("force"):
         raise HomeAssistantError(
-            "洗衣机仍在称重/未就绪（progress=%s），已取消启动以免程序被机器忽略，请稍后重试"
-            % (ready_progress or "unknown")
+            "洗衣机已在运行（等待开机确认期间被启动），未重复下发"
         )
 
     # No await between these two lines: the start message snapshots the
@@ -356,8 +357,8 @@ async def _handle_washer_start(hass: HomeAssistant, call: ServiceCall) -> dict:
     device.set_attribute(attr="start", value=True)
 
     _LOGGER.info(
-        "washer started: program=%s overrides=%s (status before start=%s)",
-        overrides.get("program"), overrides, status,
+        "washer started: program=%s overrides=%s (status before start=%s, progress=%s)",
+        overrides.get("program"), overrides, status, ready_progress,
     )
     return {
         "ok": True,
