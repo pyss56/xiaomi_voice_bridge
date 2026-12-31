@@ -1,5 +1,14 @@
 # Changelog
 
+## 2027-01-01 — 1.20.0
+
+洗碗机（Midea E1）补齐底层状态与操作服务（官方 midea 集成只映射童锁）：
+
+- 新增只读服务 `dishwasher_status`：直接读 midea 配置条目的 `runtime_data`（`midealocal` E1 设备对象），返回电源、运行状态、程序、阶段、剩余分钟、门、水温、盐/漂洗剂、童锁、烘干状态、新风存碗、故障码与可选程序列表。
+- 新增 `dishwasher_control`：支持 `power_on / power_off / start / storage_on / storage_off / lock_on / lock_off`；`start` 可带程序（中文名或键），未开机时先开机并轮询确认上电；运行中启动或关电源默认拒绝，需显式 `force`；支持 `dry_run` 只校验不发送。
+- 协议限制如实返回：`pause` 与独立烘干开关 `midealocal` E1 不支持，`storage` 为新风存碗。
+- 布局图 3D 厨房加入洗碗机模型与锚定浮层（状态 + 电源/程序/启动/新风存碗/童锁按钮），侧栏洗碗机卡片同步显示完整状态与操作区。
+
 ## 2026-12-31 — 1.19.2
 
 撤回并纠正 1.19.1 的称重等待逻辑（会必然超时中止）：

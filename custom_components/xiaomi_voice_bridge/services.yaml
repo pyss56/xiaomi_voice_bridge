@@ -359,3 +359,71 @@ understand_intent:
       required: false
       selector:
         object:
+
+dishwasher_status:
+  name: 洗碗机状态
+  description: 读取美的洗碗机（midea-local E1）的底层状态：电源、运行状态、程序、阶段、剩余时间、门/盐/漂洗剂、童锁、新风存碗等（只读）。
+  fields:
+    device_id:
+      name: 设备 ID
+      description: 可选，midea 设备 ID；不传时取第一台 E1 洗碗机
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 999999999999999
+          mode: box
+dishwasher_control:
+  name: 控制洗碗机
+  description: 控制美的洗碗机（midea-local E1）：电源、按程序启动、新风存碗、童锁。运行中启动/关电源需带 force；pause 与独立烘干协议不支持。可传 dry_run 仅验证不发送。
+  fields:
+    action:
+      name: 动作
+      description: power_on / power_off / start / storage_on / storage_off / lock_on / lock_off
+      required: true
+      selector:
+        select:
+          options:
+            - power_on
+            - power_off
+            - start
+            - storage_on
+            - storage_off
+            - lock_on
+            - lock_off
+    mode:
+      name: 程序
+      description: start 时可传程序中文名或 midealocal 键（如 标准洗 / standard_wash）
+      required: false
+      selector:
+        text:
+    force:
+      name: 强制执行
+      description: 运行中强制关电源或重新启动时为 true（会中断当前洗涤）
+      required: false
+      selector:
+        boolean:
+    dry_run:
+      name: 仅试算
+      description: 只校验并返回将要下发的动作，不真正发送
+      required: false
+      selector:
+        boolean:
+    power_delay:
+      name: 开机后等待秒数
+      description: 启动前需要先开机时的确认等待上限（默认 1 秒）
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 0.5
+          mode: box
+    device_id:
+      name: 设备 ID
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 999999999999999
+          mode: box

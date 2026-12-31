@@ -126,6 +126,9 @@ CONV_MAX_AGE_SEC = 20
 # or a duplicated cloud record) is handled once. Kept short so "下一首" said twice
 # on purpose still works; per-queue debounce covers the rapid-fire case.
 CMD_DEDUP_SEC = 2.0
+# After a failed micoapi token exchange, wait this long before retrying for the
+# same account — avoids hammering account.xiaomi.com every 2s poll tick.
+MICO_FAIL_BACKOFF_SEC = 30
 
 # 接管加固常量（TrackFerry: Settle 600ms, Guard 8s）。
 STOP_SETTLE_SEC = 0.6
@@ -195,20 +198,29 @@ class _CloudCreds:
         self.service_token = str(service_token)
 
 
-def _miot_credentials(hass, speaker):
-    """Resolve Xiaomi account creds + speaker device id.
+def _speaker_entity(hass, speaker):
+    """Return the xiaomi_miot entity object for a speaker entity_id, or None."""
+    ents = hass.data.get("xiaomi_miot", {}).get("entities", {})
+    ent = ents.get(speaker)
+    if ent is None:
+        ent = next((v for v in ents.values() if getattr(v, "entity_id", None) == speaker), None)
+    return ent
 
-    Sources, in order:
+
+def _miot_credentials(hass, speaker):
+    """Resolve micoapi creds (entity only) + speaker device id.
+
+    NOTE: never falls back to a xiaomi_miot config entry's service_token —
+    that one is for sid=xiaomiio while mina/userprofile APIs require a micoapi
+    token, so sending it yields HTTP 401. Account-safe fallbacks live in
+    async_miot_credentials().
+    Sources:
       - xiaomi_miot entity object (xiaoai_cloud / xiaoai_device)
-      - xiaomi_miot config entry (service_token / user_id) — works even before entities load
       - speaker state attribute xiaoai_id (device id fallback)
-    Returns (creds, device_id, diag) or (None, None, diag).
+    Returns (creds, device_id, diag); creds may be None.
     """
     diag = {}
-    ents = hass.data.get("xiaomi_miot", {}).get("entities", {})
-    ent = ents.get(speaker) or next(
-        (v for v in ents.values() if getattr(v, "entity_id", None) == speaker), None
-    )
+    ent = _speaker_entity(hass, speaker)
     diag["entity"] = bool(ent)
 
     creds = None
@@ -217,14 +229,6 @@ def _miot_credentials(hass, speaker):
         creds = _CloudCreds(cloud.user_id, cloud.service_token)
         diag["creds_from"] = "entity"
     else:
-        # Config-entry fallback (independent of entity objects / load order)
-        for entry in hass.config_entries.async_entries("xiaomi_miot") if hasattr(hass, "config_entries") else []:
-            data = entry.data or {}
-            if data.get("service_token") and data.get("user_id"):
-                creds = _CloudCreds(data["user_id"], data["service_token"])
-                diag["creds_from"] = "config_entry"
-                break
-    if creds is None:
         diag["creds_from"] = None
 
     device_id = None
@@ -243,6 +247,67 @@ def _miot_credentials(hass, speaker):
     return creds, device_id, diag
 
 
+def _hentry_config_entry(hentry):
+    """ConfigEntry behind a xiaomi_miot HassEntry (tolerates both objects)."""
+    return getattr(hentry, "entry", None) or hentry
+
+
+async def async_miot_credentials(hass, speaker, session=None):
+    """Resolve micoapi creds for a speaker, preferring per-account sources.
+
+    Order:
+      1. entity.xiaoai_cloud (set by xiaomi_miot from the speaker's own account)
+      2. the xiaomi_miot entry that owns the speaker entity:
+         async_get_cloud('micoapi') — the same exchange + auth check xiaomi_miot
+         itself performs (per account, triggers reauth on failure)
+      3. exchange a micoapi token for that entry (startup window, before the
+         entity object exists). With several xiaomi_miot entries and no entity
+         we refuse instead of guessing an account.
+    Always returns a micoapi service_token (never a raw xiaomiio one).
+    """
+    creds, device_id, diag = _miot_credentials(hass, speaker)
+    if creds is not None:
+        return creds, device_id, diag
+
+    ent = _speaker_entity(hass, speaker)
+    hentry = getattr(getattr(ent, "device", None), "entry", None) if ent else None
+    if hentry is not None and hasattr(hentry, "async_get_cloud"):
+        try:
+            c = await hentry.async_get_cloud("micoapi")
+        except Exception as err:  # noqa: BLE001 - fall through to token exchange
+            c = None
+            diag["entry_cloud_error"] = str(err)[:100]
+        if c is not None and getattr(c, "service_token", None) and getattr(c, "user_id", None):
+            diag["creds_from"] = "entry_micoapi"
+            return _CloudCreds(c.user_id, c.service_token), device_id, diag
+
+    if session is None:
+        session = async_get_clientsession(hass)
+    entry_ce = None
+    if hentry is not None:
+        entry_ce = _hentry_config_entry(hentry)
+        if not getattr(entry_ce, "data", None):
+            entry_ce = None
+    else:
+        ces = hass.config_entries.async_entries("xiaomi_miot") if hasattr(hass, "config_entries") else []
+        if len(ces) == 1:
+            entry_ce = ces[0]
+        elif len(ces) > 1:
+            diag["creds_error"] = "ambiguous_account (no entity, multiple xiaomi_miot entries)"
+    if entry_ce is not None:
+        try:
+            tok = await _get_mico_token(session, hass, entry=entry_ce)
+        except Exception as err:  # noqa: BLE001 - never break the poller
+            tok = None
+            diag["mico_exchange_error"] = str(err)[:100]
+        if tok:
+            d = getattr(entry_ce, "data", None) or {}
+            diag["creds_from"] = "mico_exchange"
+            return _CloudCreds(d.get("user_id"), tok), device_id, diag
+    diag["creds_from"] = None
+    return None, device_id, diag
+
+
 async def _cookies(cloud):
     return (
         f"userId={cloud.user_id}; serviceToken={cloud.service_token}; "
@@ -250,68 +315,111 @@ async def _cookies(cloud):
     )
 
 
-async def _get_mico_token(session, hass, force=False):
-    """Exchange xiaomiio creds for a micoapi serviceToken (12h cache in hass.data).
+def _entry_user_id(config_entry):
+    d = getattr(config_entry, "data", None) or {}
+    return str(d.get("user_id") or "")
 
-    Independent of songloft: uses creds already in xiaomi_miot config entry.
+
+async def _exchange_mico_token(session, config_entry):
+    """Exchange one xiaomi_miot entry's xiaomiio creds for a micoapi serviceToken.
+
     Flow: serviceLogin?sid=micoapi (passToken=xiaomiio service_token) -> location+nonce
           -> clientSign=base64(sha1('nonce=<nonce>&<ssecurity>')) -> GET location -> Set-Cookie serviceToken
+    Returns the token string, or None.
+    """
+    d = getattr(config_entry, "data", None) or {}
+    user_id, svc, ssec = d.get("user_id"), d.get("service_token"), d.get("ssecurity")
+    if not (user_id and svc and ssec):
+        return None
+    url = "https://account.xiaomi.com/pass/serviceLogin?sid=micoapi&_json=true"
+    cookie = f"passToken={svc}; userId={user_id}; deviceId=android_1; sdkVersion=3.8.6"
+    try:
+        async with session.get(url, headers={"User-Agent": USER_AGENT, "Cookie": cookie}, timeout=15) as r:
+            raw = await r.text()
+    except Exception as err:
+        _LOGGER.error("xiaomi_voice_bridge mico login step1 failed: %s", err)
+        return None
+    body = raw[len("&&&START&&&"):] if raw.startswith("&&&START&&&") else raw
+    try:
+        rdt = json.loads(body)
+    except Exception:
+        _LOGGER.error("xiaomi_voice_bridge mico login step1 bad json")
+        return None
+    location = rdt.get("location")
+    if not location:
+        _LOGGER.error("xiaomi_voice_bridge mico login no location (code=%s)", rdt.get("code"))
+        return None
+    m = re.search(r'nonce["\']?\s*[:=]\s*["\']?([^"\'&,\s}]+)', raw) or re.search(r'\bnonce=([^&"\s]+)', raw)
+    nonce = m.group(1) if m else rdt.get("nonce", "")
+    _LOGGER.debug("xiaomi_voice_bridge mico step1: nonce_found=%s rdt_nonce=%s raw_has_nonce=%s rdt_keys=%s",
+                  bool(m), bool(rdt.get("nonce")), "nonce" in raw, sorted(rdt.keys()))
+    sign = base64.b64encode(hashlib.sha1(f"nonce={nonce}&{ssec}".encode()).digest()).decode()
+    sep = "&" if "?" in location else "?"
+    sts = f"{location}{sep}_userIdNeedEncrypt=true&clientSign={urllib.parse.quote(sign)}"
+    _LOGGER.debug("xiaomi_voice_bridge mico step3: nonce_found=%s loc_host=%s ssec_len=%d",
+                  bool(nonce), urllib.parse.urlparse(location).netloc, len(ssec))
+    try:
+        async with session.get(sts, headers={"User-Agent": USER_AGENT}, timeout=15) as r2:
+            sc = r2.headers.getall("Set-Cookie", [])
+            _LOGGER.debug("xiaomi_voice_bridge mico step3: HTTP%s cookie_names=%s body_head=%s",
+                          r2.status, [c.split("=")[0] for c in sc], (await r2.text())[:80])
+    except Exception as err:
+        _LOGGER.error("xiaomi_voice_bridge mico login step3 failed: %s", err)
+        return None
+    token = ""
+    for c in sc:
+        mm = re.search(r"(?:^|;\s*)serviceToken=([^;]+)", c)
+        if mm:
+            token = mm.group(1)
+            break
+    if token:
+        _LOGGER.info("xiaomi_voice_bridge: micoapi token acquired (uid=%s len=%d)", user_id, len(token))
+        return token
+    _LOGGER.error("xiaomi_voice_bridge mico login: no serviceToken in Set-Cookie")
+    return None
+
+
+async def _get_mico_token(session, hass, force=False, entry=None):
+    """micoapi serviceToken for a xiaomi_miot entry (11h cache, keyed by account).
+
+    Pass `entry` (ConfigEntry or xiaomi_miot HassEntry) to target one account;
+    omit it only for legacy single-account callers.
     """
     cache = hass.data.setdefault(DOMAIN, {})
-    cached = cache.get("_mico_token")
-    if cached and not force and time.time() < cached[1]:
-        return cached[0]
-    for entry in hass.config_entries.async_entries("xiaomi_miot"):
-        d = entry.data or {}
-        user_id, svc, ssec = d.get("user_id"), d.get("service_token"), d.get("ssecurity")
-        if not (user_id and svc and ssec):
+    buckets = cache.setdefault("_mico_tokens", {})
+    fails = cache.setdefault("_mico_fail", {})  # uid -> retry-after epoch (negative cache)
+    if entry is not None:
+        ce = getattr(entry, "entry", None) or entry  # accept HassEntry or ConfigEntry
+        uid = _entry_user_id(ce)
+        if not uid:
+            return None
+        cached = buckets.get(uid)
+        if cached and not force and time.time() < cached[1]:
+            return cached[0]
+        if not force and time.time() < fails.get(uid, 0):
+            return None
+        tok = await _exchange_mico_token(session, ce)
+        if tok:
+            buckets[uid] = (tok, time.time() + 11 * 3600)
+            fails.pop(uid, None)
+        else:
+            fails[uid] = time.time() + MICO_FAIL_BACKOFF_SEC
+        return tok
+    for ce in hass.config_entries.async_entries("xiaomi_miot"):
+        uid = _entry_user_id(ce)
+        if not uid:
             continue
-        url = "https://account.xiaomi.com/pass/serviceLogin?sid=micoapi&_json=true"
-        cookie = f"passToken={svc}; userId={user_id}; deviceId=android_1; sdkVersion=3.8.6"
-        try:
-            async with session.get(url, headers={"User-Agent": USER_AGENT, "Cookie": cookie}, timeout=15) as r:
-                raw = await r.text()
-        except Exception as err:
-            _LOGGER.error("xiaomi_voice_bridge mico login step1 failed: %s", err)
+        cached = buckets.get(uid)
+        if cached and not force and time.time() < cached[1]:
+            return cached[0]
+        if not force and time.time() < fails.get(uid, 0):
             continue
-        body = raw[len("&&&START&&&"):] if raw.startswith("&&&START&&&") else raw
-        try:
-            rdt = json.loads(body)
-        except Exception:
-            _LOGGER.error("xiaomi_voice_bridge mico login step1 bad json")
-            continue
-        location = rdt.get("location")
-        if not location:
-            _LOGGER.error("xiaomi_voice_bridge mico login no location (code=%s)", rdt.get("code"))
-            continue
-        m = re.search(r'nonce["\']?\s*[:=]\s*["\']?([^"\'&,\s}]+)', raw) or re.search(r'\bnonce=([^&"\s]+)', raw)
-        nonce = m.group(1) if m else rdt.get("nonce", "")
-        _LOGGER.debug("xiaomi_voice_bridge mico step1: nonce_found=%s rdt_nonce=%s raw_has_nonce=%s rdt_keys=%s",
-                      bool(m), bool(rdt.get("nonce")), "nonce" in raw, sorted(rdt.keys()))
-        sign = base64.b64encode(hashlib.sha1(f"nonce={nonce}&{ssec}".encode()).digest()).decode()
-        sep = "&" if "?" in location else "?"
-        sts = f"{location}{sep}_userIdNeedEncrypt=true&clientSign={urllib.parse.quote(sign)}"
-        _LOGGER.debug("xiaomi_voice_bridge mico step3: nonce_found=%s loc_host=%s ssec_len=%d",
-                      bool(nonce), urllib.parse.urlparse(location).netloc, len(ssec))
-        try:
-            async with session.get(sts, headers={"User-Agent": USER_AGENT}, timeout=15) as r2:
-                sc = r2.headers.getall("Set-Cookie", [])
-                _LOGGER.debug("xiaomi_voice_bridge mico step3: HTTP%s cookie_names=%s body_head=%s",
-                              r2.status, [c.split("=")[0] for c in sc], (await r2.text())[:80])
-        except Exception as err:
-            _LOGGER.error("xiaomi_voice_bridge mico login step3 failed: %s", err)
-            continue
-        token = ""
-        for c in sc:
-            mm = re.search(r"(?:^|;\s*)serviceToken=([^;]+)", c)
-            if mm:
-                token = mm.group(1)
-                break
-        if token:
-            cache["_mico_token"] = (token, time.time() + 11 * 3600)
-            _LOGGER.info("xiaomi_voice_bridge: micoapi token acquired (len=%d)", len(token))
-            return token
-        _LOGGER.error("xiaomi_voice_bridge mico login: no serviceToken in Set-Cookie")
+        tok = await _exchange_mico_token(session, ce)
+        if tok:
+            buckets[uid] = (tok, time.time() + 11 * 3600)
+            fails.pop(uid, None)
+            return tok
+        fails[uid] = time.time() + MICO_FAIL_BACKOFF_SEC
     return None
 
 
@@ -528,8 +636,17 @@ async def _conversation_poller(hass):
                 if not speaker:
                     continue
                 try:
-                    cloud, device_id, _diag = _miot_credentials(hass, speaker)
+                    cloud, device_id, _diag = await async_miot_credentials(hass, speaker, session)
                     if cloud is None or not device_id:
+                        # Throttled: a speaker without creds must be visible in logs,
+                        # but 2s polling would otherwise flood the file.
+                        tw = store.setdefault("_cred_warn", {})
+                        now_m = time.time()
+                        if now_m - tw.get(speaker, 0) > 60:
+                            tw[speaker] = now_m
+                            _LOGGER.warning(
+                                "xiaomi_voice_bridge poll %s: no micoapi creds (diag=%s)",
+                                speaker, _diag)
                         continue
                     ent = ents.get(speaker)
                     dev = getattr(ent, "xiaoai_device", None) or {}
@@ -552,8 +669,9 @@ async def _conversation_poller(hass):
                         newest = recs[-1]
                         seen[device_id] = newest["time"]
                         _LOGGER.info(
-                            "xiaomi_voice_bridge poll baseline: %s device=%s n=%d t=%s q=%r",
-                            speaker, device_id, len(recs), newest["time"], newest["query"])
+                            "xiaomi_voice_bridge poll baseline: %s device=%s n=%d t=%s q=%r creds_from=%s",
+                            speaker, device_id, len(recs), newest["time"], newest["query"],
+                            _diag.get("creds_from"))
                         await _save_state(hass)
                         continue
                     m = re.match(r"media_player\.(xiaomi_.+)_play_control$", speaker)
@@ -897,10 +1015,10 @@ async def _handle_media_control(call: ServiceCall) -> dict:
         st = hass.states.get(speaker)
         action = "pause" if st is not None and st.state == "playing" else "play"
 
-    cloud, device_id, diag = mp._miot_credentials(hass, speaker)
-    if cloud is None or not device_id:
-        return {"ok": False, "error": "no_miot_device", "detail": str(diag)[:120]}
     session = async_get_clientsession(hass)
+    cloud, device_id, diag = await async_miot_credentials(hass, speaker, session)
+    if cloud is None or not device_id:
+        return {"ok": False, "error": "no_miot_device", "detail": str(diag)[:160]}
     # 不同固件接受的 action 名不一样，按可能性依次试，首个成功即可
     tries = {
         "next": ("next", "play_next"),
@@ -1034,6 +1152,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     # Lyrics / daily recommendations / internet radio relay (extra music pages)
     from . import music_extras
     await music_extras.async_setup(hass)
+    # Midea E1 dishwasher status/controls (child lock is the only entity the
+    # official integration exposes; power/mode/start/storage are driven through
+    # the midea-local E1 object exposed by the config entry).
+    from . import dishwasher
+    await dishwasher.async_setup(hass)
     # Appliance scheduling helper: Chinese time phrase -> absolute datetime.
     if not hass.services.has_service(DOMAIN, "parse_time"):
         hass.services.async_register(
