@@ -26,6 +26,12 @@ MAX_ITEM = 200
 _INFO_RE = re.compile(
     r"(型号|牌子|品牌|制造商|生产商|厂商|参数|规格|固件|硬件版本|软件版本|什么设备|哪款|哪个型号|什么版本)"
 )
+# 计划/待执行任务查询：统一由助手读 HA 原生 sensor.planned_appliances 作答，
+# 不交给通用问答引擎猜；排除「取消/添加/修改计划」这类写操作。
+_PLAN_QUERY_RE = re.compile(
+    r"(计划中的|待执行|待办|家电计划|洗衣计划|已排|排了.*计划|有哪些计划|查看计划|检查计划|计划列表|计划概览)"
+)
+_PLAN_WRITE_RE = re.compile(r"(取消|删除|清空|添加|新增|排一条|改为|修改|设定|重排)")
 _FILLER_RE = re.compile(r"(请问|请|帮我|我想知道|想知道|一下|家里|我家|这个|那个|这台|那台|的|了|呢|吗|啊|呀|是|什么|啥|哪个|哪款|哪家)")
 
 _SYSTEM_TMPL = """你是智能家居文字助手「AI 助手」的意图理解层。只负责理解用户这句话，不要执行任何操作、不要调用工具。
@@ -34,7 +40,7 @@ _SYSTEM_TMPL = """你是智能家居文字助手「AI 助手」的意图理解�
 
 intent 只能是以下之一：
 - "control"：要求改变设备状态（打开/关闭/调温/设模式/定时/启动或取消洗衣机等）。
-- "state"：询问家中设备或电器的当前状态（是否开着、哪些在运行、当前/设定温度等）。
+- "state"：询问家中设备或电器的当前状态（是否开着、哪些在运行、当前/设定温度等），以及查询已排定的计划/待执行的家电任务（如「帮我检查计划中的执行任务」「有哪些待执行的计划」「计划概览」）。这类计划查询由系统读取 HA 计划传感器作答，不是普通问答。
 - "device_info"：询问家中某个设备的型号、品牌/厂商、规格参数、固件版本、是哪款设备等静态信息（如「楼上客厅插座是什么型号」「洗衣机什么牌子」）。这不是查询运行状态，也不是控制。
 - "music"：要求播放音乐/点歌/切歌/暂停/调音量等音箱播放类操作。点歌不需要说出具体歌名（如「放首歌」「随便放点音乐」），只要指明了音箱或房间就是 music。
 - "qa"：普通问答、知识、闲聊、天气等，不需要操作设备，也不是查询家中设备状态或设备型号。
@@ -292,18 +298,23 @@ async def understand(hass, cfg, data):
             msg = await ai_music._llm_request(hass, cfg, messages, temperature=0.0)
     except Exception as err:  # noqa: BLE001 - callers fall back to keyword rules
         _LOGGER.warning("assistant_intent: LLM call failed: %s", err)
-        return _fallback_device_info(hass, text)
+        return _fallback_local(hass, text)
 
     if not isinstance(msg, dict):
-        return _fallback_device_info(hass, text)
+        return _fallback_local(hass, text)
     obj = _extract_json(msg.get("content"))
     if not obj:
         _LOGGER.warning("assistant_intent: non-JSON reply: %s", str(msg.get("content"))[:240])
-        return _fallback_device_info(hass, text)
+        return _fallback_local(hass, text)
 
     intent = str(obj.get("intent") or "").strip().lower()
     if intent not in INTENTS:
         intent = "qa" if intent not in ("control", "music", "state", "hint") else intent
+
+    # 计划查询确定性兜底：模型误判成 qa 时也归到 state，由面板读同一份计划传感器作答
+    if intent == "qa" and _PLAN_QUERY_RE.search(text) and not _PLAN_WRITE_RE.search(text):
+        intent = "state"
+        command = command or text
 
     room = _clean(obj.get("room"), 40)
     if room and room not in rooms:
@@ -351,20 +362,29 @@ async def understand(hass, cfg, data):
     }
 
 
-def _fallback_device_info(hass, text):
-    """LLM 不可用时，显式问型号/品牌/规格的句子仍可直接查注册表回答。"""
-    if not _INFO_RE.search(text or ""):
-        return {"ok": False, "error": "llm_failed"}
-    info = _lookup_device_info(hass, text)
-    if not info:
-        return {"ok": False, "error": "llm_failed"}
-    return {
-        "ok": True,
-        "intent": "device_info",
-        "room": "",
-        "speaker": "",
-        "device": "",
-        "command": "",
-        "answer": str(info.get("answer") or "")[:500],
-        "matches": info.get("matches") or [],
-    }
+def _fallback_local(hass, text):
+    """LLM 不可用时的确定性兜底：型号/品牌查注册表，计划查询交面板读计划传感器。"""
+    if _INFO_RE.search(text or ""):
+        info = _lookup_device_info(hass, text)
+        if info:
+            return {
+                "ok": True,
+                "intent": "device_info",
+                "room": "",
+                "speaker": "",
+                "device": "",
+                "command": "",
+                "answer": str(info.get("answer") or "")[:500],
+                "matches": info.get("matches") or [],
+            }
+    if _PLAN_QUERY_RE.search(text or "") and not _PLAN_WRITE_RE.search(text or ""):
+        return {
+            "ok": True,
+            "intent": "state",
+            "room": "",
+            "speaker": "",
+            "device": "计划",
+            "command": text,
+            "answer": "",
+        }
+    return {"ok": False, "error": "llm_failed"}
