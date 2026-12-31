@@ -8,6 +8,8 @@
 - 改为开机后轮询 `power/status`（0.2s 一次）确认上电，随即下发 start（默认 `power_delay=1.0`，显式 0 生效）；不再等固定时长或 weight 消失。
 - 新增 `status=fault` / `status=delay` 中止提示；协议无称重数值/超重字段，超重由机器自身控制，机器报故障或拒绝启动时由服务/自动化报错提示。
 - 测试 `_test_washer_ready.py` 改为 24 项：weight 中立即就绪、开机确认轮询、故障/预约/超时中止、未就绪回关电源、被抢先启动拒绝重复下发等。
+- 按面板逐模式实测重写 `PROGRAM_ALIASES` / `PROGRAM_CHOICES`：只保留该机真实存在的 16 个程序，去掉不存在的 标准洗/除螨/空气洗/夜间洗/丝绸/牛仔/运动服/强力；修正与 midealocal 枚举的对应：棉麻=`new_water_cotton`、衬衫=`fast_wash_60`、婴儿服=`water_cotton`、智能洗=`water_intelligent`、浸泡洗=`water_steep`、节能=`water_eco`、桶自洁=`ssp`、活性酶=`enzyme`；面板「速洗15分」正名「快洗15分」（`fast_wash`），「快洗30」正名「速洗30分」（`fast_wash_30`）。
+- `site_config.py` 修复站点配置读取路径 `/config/xiaomi_voice_bridge_site.json` → `/config/.storage/xiaomi_voice_bridge_site.json`，未显式指定程序时默认程序回落恢复生效。
 
 
 ## 2026-12-31 — 1.19.1

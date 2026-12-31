@@ -41,7 +41,7 @@ def _local():
 
     # .../custom_components/xiaomi_voice_bridge/site_config.py -> HA 配置目录
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    path = os.path.join(root, "xiaomi_voice_bridge_site.json")
+    path = os.path.join(root, ".storage", "xiaomi_voice_bridge_site.json")
     if not os.path.isfile(path):
         return None
     try:

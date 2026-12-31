@@ -4,7 +4,7 @@ washer_start:
   fields:
     program:
       name: 洗衣程序
-      description: 中文名（标准洗/快洗/混合洗/棉麻/羊毛/大件/羽绒服/除螨/空气洗/单脱水/漂洗脱水…）或 midealocal 键（standard/fast_wash…）
+      description: 中文名（混合洗/棉麻/衬衫/婴儿服/智能洗/浸泡洗/节能/桶自洁/单脱水/漂洗+脱水/活性酶/大件/羊毛/羽绒服/速洗30分/快洗15分）或 midealocal 键（water_mixed_wash/fast_wash…）
       required: false
       selector:
         text:
