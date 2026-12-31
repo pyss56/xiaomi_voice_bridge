@@ -36,7 +36,7 @@ from . import (
     DOMAIN,
     USER_AGENT,
     _get_config,
-    _miot_credentials,
+    async_miot_credentials,
 )
 from . import music_player as mp
 from . import playlist_player as pp
@@ -437,7 +437,7 @@ async def _handle_play_radio(call: ServiceCall) -> dict:
         station = next((s for s in stations if s["id"] == station_id), None)
     if not station:
         return {"ok": False, "error": "station_not_found"}
-    cloud, device_id, _diag = _miot_credentials(hass, speaker)
+    cloud, device_id, _diag = await async_miot_credentials(hass, speaker)
     if cloud is None or not device_id:
         return {"ok": False, "error": "no_miot_device"}
     # Cancel any playlist queue watcher so it never auto-advances over the radio.

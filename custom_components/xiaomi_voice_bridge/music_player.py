@@ -37,7 +37,7 @@ from . import (
     _cookies,
     _get_config,
     _match_voice_command,
-    _miot_credentials,
+    async_miot_credentials,
     _save_state,
     _speaker_for_trigger,
 )
@@ -637,7 +637,7 @@ async def async_handle_stop_command(hass, command, speaker):
         # fall back to the first checked speaker and stop an unrelated device.
         _LOGGER.info("xiaomi_voice_bridge stop %r has no originating speaker; skip", command)
         return False
-    cloud, device_id, diag = _miot_credentials(hass, speaker)
+    cloud, device_id, diag = await async_miot_credentials(hass, speaker)
     if cloud is None or not device_id:
         _LOGGER.warning("xiaomi_voice_bridge stop: no creds/device for %s (%s)", speaker, diag)
         return False
@@ -923,7 +923,7 @@ async def async_setup(hass):
         speaker = (call.data.get("speaker_override") or "").strip() or _speaker_for_trigger(hass, cfg, trigger_entity)
 
         # 0) Resolve Xiaomi creds + speaker device id (miot entity or config entry)
-        cloud, device_id, diag = _miot_credentials(hass, speaker)
+        cloud, device_id, diag = await async_miot_credentials(hass, speaker)
         if cloud is None or not device_id:
             _LOGGER.error(
                 "xiaomi_voice_bridge: cannot resolve Xiaomi creds/device for %s "

@@ -59,7 +59,7 @@ from . import (
     _as_list,
     _get_config,
     _match_voice_command,
-    _miot_credentials,
+    async_miot_credentials,
 )
 from .quiet import BUILTIN_QUIET_WORDS, builtin_quiet_on
 from .music_player import _tts, push_song
@@ -1377,7 +1377,7 @@ async def handle_llm_music(hass, command, speaker, cfg):
     speaker = (speaker or "").strip()
     if not speaker:
         return False
-    cloud, device_id, _diag = _miot_credentials(hass, speaker)
+    cloud, device_id, _diag = await async_miot_credentials(hass, speaker)
     if cloud is None or not device_id:
         _LOGGER.warning("xiaomi_voice_bridge ai_music: no creds for %s", speaker)
         return False

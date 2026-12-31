@@ -27,7 +27,7 @@ from . import (
     STOP_SETTLE_SEC,
     _cfg_on,
     _get_config,
-    _miot_credentials,
+    async_miot_credentials,
     _save_state,
 )
 from .music_player import (
@@ -463,7 +463,7 @@ async def _advance(hass, speaker, direction, from_voice=False):
             return "end"
         else:
             _LOGGER.info("xiaomi_voice_bridge playlist %s: end of queue -> stop", speaker)
-            cloud, device_id, _diag = _miot_credentials(hass, speaker)
+            cloud, device_id, _diag = await async_miot_credentials(hass, speaker)
             if cloud and device_id:
                 try:
                     await _ubus_play_operation(async_get_clientsession(hass), cloud, device_id, "stop")
@@ -482,7 +482,7 @@ async def _advance(hass, speaker, direction, from_voice=False):
     if not song:
         return "none"
     cfg = _get_config(hass)
-    cloud, device_id, _diag = _miot_credentials(hass, speaker)
+    cloud, device_id, _diag = await async_miot_credentials(hass, speaker)
     if cloud is None or not device_id:
         return "fail"
     session = async_get_clientsession(hass)
@@ -523,7 +523,7 @@ async def _device_skip(hass, speaker, direction):
     already at its end: the user asked for different music, so let Xiaoai
     continue its own list instead of doing nothing / stopping playback.
     """
-    cloud, device_id, diag = _miot_credentials(hass, speaker)
+    cloud, device_id, diag = await async_miot_credentials(hass, speaker)
     if cloud is None or not device_id:
         _LOGGER.info("xiaomi_voice_bridge device skip: no creds for %s (%s)", speaker, diag)
         return False
@@ -564,7 +564,7 @@ async def _watch_queue(hass, speaker, generation):
             queue = _queues(hass).get(speaker)
             if not queue or queue.get("generation") != generation or queue.get("paused"):
                 return
-            cloud, device_id, _diag = _miot_credentials(hass, speaker)
+            cloud, device_id, _diag = await async_miot_credentials(hass, speaker)
             if cloud is None or not device_id:
                 continue
             session = async_get_clientsession(hass)
@@ -759,7 +759,7 @@ async def start_playlist(hass, cfg, speaker, playlist_id, name, songs, shuffle=F
         "_last_pos": 0.0,
     }
     _queues(hass)[speaker] = queue
-    cloud, device_id, _diag = _miot_credentials(hass, speaker)
+    cloud, device_id, _diag = await async_miot_credentials(hass, speaker)
     if cloud is None or not device_id:
         _LOGGER.error("xiaomi_voice_bridge playlist: no creds for %s", speaker)
         await stop_queue(hass, speaker)
@@ -915,7 +915,7 @@ async def handle_command(hass, command, speaker, device_fallback=True):
         queue = _queues(hass).get(speaker)
         if not queue:
             return False
-        cloud, device_id, _diag = _miot_credentials(hass, speaker)
+        cloud, device_id, _diag = await async_miot_credentials(hass, speaker)
         if cloud is None or not device_id:
             return False
         session = async_get_clientsession(hass)
