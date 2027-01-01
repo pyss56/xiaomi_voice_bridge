@@ -24,6 +24,9 @@
   成功后同样按 ``tv_cast_announce`` 播报新位置。
 - 请求带 ``room``（由 HA 实体/设备区域解析出的音箱所在房间）：未指定 device 时，
   后端按房间定位该房间的投屏设备，多个房间/多台电视互不串台。
+- 直播频道口令（契约 v1.2）：「播放 CCTV-5」「换台到湖南卫视」「看江苏卫视直播」
+  仅凭强频道名特征识别为 ``action=live``，调用 ``POST /api/live/cast``；
+  直播不经片库搜索、不做进度/seek，换台即重新下发频道流。
 """
 from __future__ import annotations
 
@@ -103,6 +106,22 @@ _MUSIC_TITLE_EXACT = {
     "主题曲", "片尾曲", "片头曲", "插曲", "原声带", "原声",
     "配乐", "歌曲", "音乐", "ost", "mv", "歌",
 }
+
+# 直播频道强特征：CCTV-x / 省卫视 / CGTN / 4K 专区 / 江苏电信特色频道。
+# 只在句子确有频道名且尾部无其他节目名时接管，避免误拦点歌与片库搜索。
+_LIVE_CHANNEL_RE = re.compile(
+    r"(?:CCTV[-·]?\d{1,2}(?:HD|4K|SDR|HDR)?|CCTV(?:4K|16\s*4K\w*)|"
+    r"CGTN(?:\s+[A-Za-z]+)?|[^\s，,。！？播看换切调打到用开给让]{2,5}卫视(?:4K|HD)?|"
+    r"4K(?:SDR|HDR)?|"
+    r"江苏(?:城市|国际|综艺|影视|体育|新闻|教育|少儿)|"
+    r"中国天气|东方财经|法治天地|生活时尚|都市剧场|卡酷少儿|天元围棋|"
+    r"睛彩[\u4e00-\u9fa5]{0,4}|梨园|武术世界|文物宝库)",
+    re.I)
+_LIVE_TAIL_OK_RE = re.compile(
+    r"^(?:直播|频道|高清|HD|台|上|里|中|投屏|电视|播放|放|看|播|一下|吧|呀|啊|哦|呢|的|\s)*$",
+    re.I)
+_LIVE_ACTION_WORDS = ("播放", "看", "放", "播", "换台", "切到", "切换到", "调到",
+                      "转到", "打开", "开", "投屏", "推送")
 
 
 def _site_value(key) -> str:
@@ -408,8 +427,35 @@ def _parse_media_command(cmd):
     return out
 
 
+def _parse_live_command(cmd):
+    """识别直播频道/换台口令：播放 CCTV-5 / 换台到湖南卫视 / 用电视看江苏卫视直播。"""
+    text = _TAIL_PUNCT_RE.sub("", str(cmd or "").strip())
+    text = re.sub(r"\s+", " ", text)
+    if not text or not any(v in text for v in _LIVE_ACTION_WORDS):
+        return None
+    original = ("原画" in text) or ("直推" in text)
+    work = re.sub(r"(?:原画|直推|直接播放|不转码|转码)", "", text).strip()
+    work = _POLITE_RE.sub("", work).strip()
+    work = re.sub(
+        r"^(?:把|将)?(?:用|在|通过|打开)?(?:客厅的?|卧室的?|房间的?|家里的?)?"
+        r"(?:电视机|电视|大屏|投屏)?(?:上|里|上面)?"
+        r"(?:换台|切台|切换到|切到|调到|转到|播放|放|看|播|投屏|推送|打开|开)(?:到|至)?\s*",
+        "", work, count=1).strip()
+    m = _LIVE_CHANNEL_RE.search(work)
+    if not m:
+        return None
+    channel = m.group(0).strip()
+    tail = work[m.end():].strip()
+    # 允许频道名后仅跟「直播/频道/高清/投屏到电视」等修饰词；
+    # 「看湖南卫视跨年晚会」这类带其他节目名的句子不接管，避免误拦片库搜索。
+    tail = _TAIL_TV_RE.subn("", tail)[0].strip()
+    if tail and not _LIVE_TAIL_OK_RE.fullmatch(tail):
+        return None
+    return {"action": "live", "query": channel, "transcode": not original}
+
+
 def parse_command(command, cfg=None):
-    """解析口令 → {'action':'play','query':片名,'transcode':bool} / {'action':'pause'|...} / None。"""
+    """解析口令 → {'action':'play'|'live','query':...,'transcode':bool} / {'action':'pause'|...} / None。"""
     cmd = re.sub(r"\s+", " ", str(command or "").strip())
     cmd = _TAIL_PUNCT_RE.sub("", cmd).strip()
     if not cmd:
@@ -423,6 +469,10 @@ def parse_command(command, cfg=None):
     media = _parse_media_command(cmd)
     if media:
         return media
+    # 直播频道口令：强频道名特征（CCTV-x / xx卫视 / 换台到…），不抢片库与点歌
+    live = _parse_live_command(cmd)
+    if live:
+        return live
     is_ref = _has_tv_ref(cmd, kws)
     if not is_ref:
         return None
@@ -480,6 +530,9 @@ def announce_text(data):
     display = str(data.get("display") or data.get("title") or "").strip()
     if not display:
         return ""
+    if data.get("live") or display.startswith("直播 · "):
+        name = display.split("·", 1)[-1].strip() or display
+        return "好的，正在电视上播放直播频道 %s" % name
     if not display.startswith(("《", "「")):
         display = "《%s》" % display
     return "好的，正在电视上播放%s" % display
@@ -637,6 +690,28 @@ async def handle_command(hass, command, speaker, cfg=None):
             else:
                 detail = str(data.get("error") or data)
                 _LOGGER.warning("tv_player cast failed: %r -> %s", command, detail)
+        elif action == "live":
+            payload = {"channelName": parsed["query"],
+                       "transcode": bool(parsed.get("transcode", True))}
+            if device:
+                payload["device"] = device
+            if speaker:
+                payload["speaker"] = str(speaker)
+            if room:
+                payload["room"] = room
+            _status, data = await _post_json(session, base + "/api/live/cast", payload, timeout, key)
+            ok = bool(data.get("ok"))
+            detail = str(data.get("display") or data.get("channelName") or "")
+            if ok:
+                _LOGGER.info(
+                    "tv_player live cast ok: %r -> %s on %s (channel=%s transcode=%s)",
+                    command, detail, (data.get("device") or {}).get("name"),
+                    data.get("channelId"), data.get("transcode"))
+                if _announce_enabled(cfg):
+                    await _announce_cast(hass, cfg, speaker or str(cfg.get("speaker") or ""), data)
+            else:
+                detail = str(data.get("error") or data)
+                _LOGGER.warning("tv_player live cast failed: %r -> %s", command, detail)
         elif action == "seek":
             payload = {"action": "seek"}
             if parsed.get("position") is not None:
